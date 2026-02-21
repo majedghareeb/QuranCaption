@@ -54,6 +54,26 @@
 		setTimeout(() => document.body.removeChild(a), 1000);
 	}
 
+	function collectTrackAssetPaths(clips: any[]): string[] {
+		const paths: string[] = [];
+
+		for (const clip of clips || []) {
+			const assetId = clip?.assetId;
+			if (assetId === undefined || assetId === null) continue;
+			try {
+				const asset = globalState.currentProject!.content.getAssetById(assetId);
+				const filePath = asset?.filePath;
+				if (typeof filePath === 'string' && filePath.trim().length > 0) {
+					paths.push(filePath);
+				}
+			} catch {
+				// Skip clips that reference missing assets.
+			}
+		}
+
+		return paths;
+	}
+
 	async function exportProgress(event: any) {
 		const data = event.payload as {
 			progress?: number;
@@ -271,7 +291,9 @@
 			// Prépare les paramètres pour exporter la vidéo
 			globalState.getVideoPreviewState.isFullscreen = true; // Met la vidéo en plein écran
 			globalState.getVideoPreviewState.isPlaying = false; // Met la vidéo en pause
-			globalState.getVideoPreviewState.showVideosAndAudios = true; // Met la vidéo en sourdine
+			// Web export captures DOM frames, so media must stay visible in preview.
+			// Tauri keeps previous behavior (overlay-only capture, media merged natively).
+			globalState.getVideoPreviewState.showVideosAndAudios = isTauri;
 			// Met le curseur au début du startTime voulu pour l'export
 			globalState.getTimelineState.cursorPosition = globalState.getExportState.videoStartTime;
 			globalState.getTimelineState.movePreviewTo = globalState.getExportState.videoStartTime;
@@ -542,15 +564,8 @@
 			globalState.getStyle('global', 'fade-duration')!.value as number
 		);
 
-		// Récupère le chemin de fichier de tous les audios du projet
-		const audios: string[] = globalState.getAudioTrack.clips.map(
-			(clip: any) => globalState.currentProject!.content.getAssetById(clip.assetId).filePath
-		);
-
-		// Récupère le chemin de fichier de toutes les vidéos du projet
-		const videos = globalState.getVideoTrack.clips.map(
-			(clip: any) => globalState.currentProject!.content.getAssetById(clip.assetId).filePath
-		);
+		const audios = collectTrackAssetPaths(globalState.getAudioTrack.clips);
+		const videos = collectTrackAssetPaths(globalState.getVideoTrack.clips);
 
 		const chunkVideoFileName = `chunk_${chunkIndex}_video.mp4`;
 		const chunkFinalFilePath = await join(
@@ -953,15 +968,8 @@
 			globalState.getStyle('global', 'fade-duration')!.value as number
 		);
 
-		// Récupère le chemin de fichier de tous les audios du projet
-		const audios: string[] = globalState.getAudioTrack.clips.map(
-			(clip: any) => globalState.currentProject!.content.getAssetById(clip.assetId).filePath
-		);
-
-		// Récupère le chemin de fichier de toutes les vidéos du projet
-		const videos = globalState.getVideoTrack.clips.map(
-			(clip: any) => globalState.currentProject!.content.getAssetById(clip.assetId).filePath
-		);
+		const audios = collectTrackAssetPaths(globalState.getAudioTrack.clips);
+		const videos = collectTrackAssetPaths(globalState.getVideoTrack.clips);
 
 		console.log(exportData!.finalFilePath);
 
@@ -1044,8 +1052,14 @@
 	}
 
 	async function takeScreenshot(fileName: string, subfolder: string | null = null) {
-		// L'élément à transformer en image
-		let node = document.getElementById('overlay')!;
+		// Web: capture full preview (background media + overlays).
+		// Tauri: keep previous overlay-only behavior.
+		const node = (isTauri
+			? document.getElementById('overlay')
+			: document.getElementById('preview')) as HTMLElement | null;
+		if (!node) {
+			throw new Error('Export capture node not found');
+		}
 
 		// Qualité de l'image
 		let scale = 1.0;

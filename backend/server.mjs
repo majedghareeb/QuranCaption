@@ -3,8 +3,10 @@ import { formidable } from 'formidable';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
 	access,
+	readdir,
 	mkdir,
 	readFile,
 	rename,
@@ -140,6 +142,115 @@ async function fileExists(path) {
 async function ensureParentDir(filePath) {
 	const dir = path.dirname(filePath);
 	await mkdir(dir, { recursive: true });
+}
+
+function decodeMaybeEncodedPath(value) {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+}
+
+function normalizeMediaInputPath(inputPath) {
+	let candidate = String(inputPath || '').trim();
+	if (!candidate) return '';
+
+	// Accept `file://...` URLs
+	if (candidate.startsWith('file://')) {
+		try {
+			candidate = fileURLToPath(candidate);
+		} catch {
+			// Keep original if parsing fails.
+		}
+	}
+
+	// Accept stream URLs and extract raw file path.
+	if (
+		candidate.startsWith('/api/files/stream?') ||
+		candidate.startsWith('http://') ||
+		candidate.startsWith('https://')
+	) {
+		try {
+			const url = candidate.startsWith('http')
+				? new URL(candidate)
+				: new URL(candidate, 'http://localhost');
+			const extractedPath = url.searchParams.get('path');
+			if (extractedPath) {
+				candidate = extractedPath;
+			}
+		} catch {
+			// Keep original if URL parsing fails.
+		}
+	}
+
+	return decodeMaybeEncodedPath(candidate);
+}
+
+async function resolveFirstExistingInputPath(inputPaths) {
+	for (const inputPath of inputPaths || []) {
+		const normalized = normalizeMediaInputPath(inputPath);
+		if (!normalized) continue;
+
+		if (await fileExists(normalized)) {
+			return normalized;
+		}
+
+		// Some web paths are persisted with a leading slash while the file is workspace-relative.
+		if (normalized.startsWith('/')) {
+			const withoutLeadingSlash = normalized.slice(1);
+			if (withoutLeadingSlash && (await fileExists(withoutLeadingSlash))) {
+				return withoutLeadingSlash;
+			}
+		}
+	}
+
+	return null;
+}
+
+function escapeFfmpegConcatPath(filePath) {
+	return filePath.replace(/'/g, "'\\''");
+}
+
+async function buildConcatInputFromFrames(imgsFolder, totalDurationSeconds) {
+	const entries = await readdir(imgsFolder, { withFileTypes: true });
+	const numericFrames = entries
+		.filter((entry) => entry.isFile() && /^\d+\.png$/i.test(entry.name))
+		.map((entry) => {
+			const index = Number.parseInt(entry.name.replace(/\.png$/i, ''), 10);
+			return { name: entry.name, index };
+		})
+		.filter((frame) => Number.isFinite(frame.index) && frame.index >= 0)
+		.sort((a, b) => a.index - b.index);
+
+	if (numericFrames.length === 0) {
+		throw new Error(`No numeric PNG frames found in ${imgsFolder}`);
+	}
+
+	const totalMs = Math.max(100, Math.round(totalDurationSeconds * 1000));
+	const lines = [];
+
+	for (let i = 0; i < numericFrames.length; i++) {
+		const current = numericFrames[i];
+		const next = numericFrames[i + 1];
+		const filePath = path.join(imgsFolder, current.name);
+		lines.push(`file '${escapeFfmpegConcatPath(filePath)}'`);
+
+		const nextIndex = next ? next.index : totalMs;
+		const frameMs = Math.max(1, nextIndex - current.index);
+		lines.push(`duration ${(frameMs / 1000).toFixed(6)}`);
+	}
+
+	// Required by concat demuxer to apply the final duration.
+	const lastFramePath = path.join(imgsFolder, numericFrames[numericFrames.length - 1].name);
+	lines.push(`file '${escapeFfmpegConcatPath(lastFramePath)}'`);
+
+	const concatFile = path.join(
+		os.tmpdir(),
+		`qc_export_frames_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`
+	);
+	await writeFile(concatFile, `${lines.join('\n')}\n`, 'utf8');
+	return concatFile;
 }
 
 function createSegmentationUnavailable(message) {
@@ -618,7 +729,7 @@ const server = createServer(async (req, res) => {
 				sendJson(res, 400, { error: 'INVALID_PATH' });
 				return;
 			}
-			await rm(filePath, { force: true });
+			await rm(filePath, { force: true, recursive: true });
 			sendJson(res, 200, null);
 			return;
 		}
@@ -765,26 +876,37 @@ const server = createServer(async (req, res) => {
 			}
 
 			await ensureParentDir(finalFilePath);
-			const imagePattern = path.join(imgsFolder, '%d.png');
-			const firstAudio = audios.find(Boolean);
+			const concatInputFile = await buildConcatInputFromFrames(imgsFolder, duration);
+			const firstAudio = await resolveFirstExistingInputPath(audios);
 			const ffmpegArgs = [
 				'-y',
 				'-stats',
-				'-framerate',
-				String(fps),
-				'-start_number',
+				'-f',
+				'concat',
+				'-safe',
 				'0',
 				'-i',
-				imagePattern
+				concatInputFile
 			];
 
-			if (firstAudio && (await fileExists(firstAudio))) {
+			if (firstAudio) {
 				ffmpegArgs.push('-ss', String(startTime), '-t', String(duration), '-i', firstAudio);
 			}
 
-			ffmpegArgs.push('-t', String(duration), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', String(fps));
+			ffmpegArgs.push(
+				'-t',
+				String(duration),
+				'-vf',
+				`fps=${fps}`,
+				'-c:v',
+				'libx264',
+				'-pix_fmt',
+				'yuv420p',
+				'-r',
+				String(fps)
+			);
 
-			if (firstAudio && (await fileExists(firstAudio))) {
+			if (firstAudio) {
 				ffmpegArgs.push('-c:a', 'aac', '-shortest');
 			}
 
@@ -799,62 +921,66 @@ const server = createServer(async (req, res) => {
 				done: false
 			});
 
-			const child = spawn('ffmpeg', ffmpegArgs);
-			activeExports.set(exportId, child);
-			await new Promise((resolve, reject) => {
-				let stderr = '';
+			try {
+				const child = spawn('ffmpeg', ffmpegArgs);
+				activeExports.set(exportId, child);
+				await new Promise((resolve, reject) => {
+					let stderr = '';
 
-				const updateProgressFromChunk = (chunk) => {
-					const text = chunk.toString();
-					stderr += text;
-					const matches = Array.from(text.matchAll(/time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/g));
-					if (matches.length === 0) return;
-					const last = matches[matches.length - 1];
-					const h = Number(last[1] || 0);
-					const m = Number(last[2] || 0);
-					const s = Number(last[3] || 0);
-					const currentSeconds = h * 3600 + m * 60 + s;
-					const currentMs = Math.round(currentSeconds * 1000);
-					const totalMs = Math.round(duration * 1000);
-					const progress = Math.max(0, Math.min(100, (currentMs / Math.max(1, totalMs)) * 100));
-					exportStatuses.set(exportId, {
-						exportId,
-						state: 'Creating Video',
-						progress,
-						currentTime: currentMs,
-						totalTime: totalMs,
-						done: false
-					});
-				};
-
-				child.stderr.on('data', updateProgressFromChunk);
-				child.on('error', (err) => reject(err));
-				child.on('close', (code) => {
-					activeExports.delete(exportId);
-					if (code === 0) {
+					const updateProgressFromChunk = (chunk) => {
+						const text = chunk.toString();
+						stderr += text;
+						const matches = Array.from(text.matchAll(/time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/g));
+						if (matches.length === 0) return;
+						const last = matches[matches.length - 1];
+						const h = Number(last[1] || 0);
+						const m = Number(last[2] || 0);
+						const s = Number(last[3] || 0);
+						const currentSeconds = h * 3600 + m * 60 + s;
+						const currentMs = Math.round(currentSeconds * 1000);
+						const totalMs = Math.round(duration * 1000);
+						const progress = Math.max(0, Math.min(100, (currentMs / Math.max(1, totalMs)) * 100));
 						exportStatuses.set(exportId, {
 							exportId,
-							state: 'Exported',
+							state: 'Creating Video',
+							progress,
+							currentTime: currentMs,
+							totalTime: totalMs,
+							done: false
+						});
+					};
+
+					child.stderr.on('data', updateProgressFromChunk);
+					child.on('error', (err) => reject(err));
+					child.on('close', (code) => {
+						activeExports.delete(exportId);
+						if (code === 0) {
+							exportStatuses.set(exportId, {
+								exportId,
+								state: 'Exported',
+								progress: 100,
+								currentTime: Math.round(duration * 1000),
+								totalTime: Math.round(duration * 1000),
+								done: true
+							});
+							resolve(null);
+							return;
+						}
+						exportStatuses.set(exportId, {
+							exportId,
+							state: 'Error',
 							progress: 100,
-							currentTime: Math.round(duration * 1000),
+							currentTime: 0,
 							totalTime: Math.round(duration * 1000),
+							errorLog: stderr || `ffmpeg exited with code ${code}`,
 							done: true
 						});
-						resolve(null);
-						return;
-					}
-					exportStatuses.set(exportId, {
-						exportId,
-						state: 'Error',
-						progress: 100,
-						currentTime: 0,
-						totalTime: Math.round(duration * 1000),
-						errorLog: stderr || `ffmpeg exited with code ${code}`,
-						done: true
+						reject(new Error(stderr || `ffmpeg exited with ${code}`));
 					});
-					reject(new Error(stderr || `ffmpeg exited with ${code}`));
 				});
-			});
+			} finally {
+				await unlink(concatInputFile).catch(() => {});
+			}
 
 			sendJson(res, 200, finalFilePath);
 			return;

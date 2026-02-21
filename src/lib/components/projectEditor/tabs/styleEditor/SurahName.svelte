@@ -8,7 +8,16 @@
 	import { VerseRange } from '$lib/classes/VerseRange.svelte';
 
 	const currentSurah = $derived(() => {
-		return globalState.getSubtitleTrack.getCurrentSurah();
+		const surah = Number(globalState.getSubtitleTrack.getCurrentSurah());
+		return Number.isFinite(surah) ? surah : 0;
+	});
+
+	const currentSurahData = $derived(() => {
+		const surahIndex = currentSurah() - 1;
+		if (surahIndex < 0 || surahIndex >= Quran.surahs.length) {
+			return null;
+		}
+		return Quran.surahs[surahIndex] ?? null;
 	});
 
 	let surahNameSettings = $derived(() => {
@@ -142,7 +151,7 @@
 	});
 </script>
 
-{#if surahNameSettings().show && currentSurah() >= 1 && currentSurah() <= 114}
+{#if surahNameSettings().show && currentSurahData()}
 	<div
 		ondblclick={() => {
 			globalState.getVideoStyle.highlightCategory('global', 'surah-name');
@@ -168,7 +177,7 @@
 			<CompositeText compositeStyle={globalState.getStyle('global', 'surah-latin-text-style')!}>
 				{surahNameSettings()
 					.surahNameFormat.replace('<number>', currentSurah().toString())
-					.replace('<transliteration>', Quran.surahs[currentSurah() - 1].name)
+					.replace('<transliteration>', currentSurahData()?.name ?? '')
 					.replace('<translation>', surahTranslatedName())
 					.replace(
 						'<min-range>',
