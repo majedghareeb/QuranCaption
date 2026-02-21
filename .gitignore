@@ -1,0 +1,37 @@
+node_modules
+
+# Output
+.output
+.vercel
+.netlify
+.wrangler
+/.svelte-kit
+/build
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.*
+!.env.example
+!.env.test
+
+# Vite
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+src-tauri/2
+
+# Special
+src-tauri/binaries/*.exe
+*.bak
+src-tauri/binaries/ffmpeg
+src-tauri/binaries/ffprobe
+src-tauri/binaries/yt-dlp
+ffmpeg_failed_*.txt
+
+tmp/
+src-tauri/python/segment_core/__pycache__/
+src-tauri/usage_logs/
+src-tauri/python/__pycache__/

@@ -1,0 +1,940 @@
+import { createServer } from 'node:http';
+import { formidable } from 'formidable';
+import { spawn } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import {
+	access,
+	mkdir,
+	readFile,
+	rename,
+	rm,
+	stat,
+	unlink,
+	writeFile,
+	copyFile
+} from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import fs from 'node:fs';
+
+const PORT = Number(process.env.PORT || 3000);
+const WAVEFORM_POINTS = 1200;
+const activeExports = new Map();
+const exportStatuses = new Map();
+
+function sendJson(res, status, payload) {
+	res.writeHead(status, { 'Content-Type': 'application/json' });
+	res.end(JSON.stringify(payload));
+}
+
+function getMimeType(filePath) {
+	const ext = path.extname(filePath).toLowerCase();
+	switch (ext) {
+		case '.mp3':
+			return 'audio/mpeg';
+		case '.wav':
+			return 'audio/wav';
+		case '.ogg':
+			return 'audio/ogg';
+		case '.mp4':
+			return 'video/mp4';
+		case '.webm':
+			return 'video/webm';
+		case '.png':
+			return 'image/png';
+		case '.jpg':
+		case '.jpeg':
+			return 'image/jpeg';
+		case '.gif':
+			return 'image/gif';
+		case '.webp':
+			return 'image/webp';
+		default:
+			return 'application/octet-stream';
+	}
+}
+
+function notImplemented(res, route) {
+	sendJson(res, 501, {
+		error: 'NOT_IMPLEMENTED',
+		route,
+		message:
+			'This endpoint is a Phase 2 scaffold. Implement provider-specific media/export logic here.'
+	});
+}
+
+function parseJsonBody(req) {
+	return new Promise((resolve, reject) => {
+		let raw = '';
+		req.on('data', (chunk) => {
+			raw += chunk;
+		});
+		req.on('end', () => {
+			if (!raw) {
+				resolve({});
+				return;
+			}
+			try {
+				resolve(JSON.parse(raw));
+			} catch (error) {
+				reject(error);
+			}
+		});
+		req.on('error', reject);
+	});
+}
+
+function runProcess(command, args, options = {}) {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, args, options);
+		let stdout = '';
+		let stderr = '';
+		child.stdout.on('data', (data) => {
+			stdout += data.toString();
+		});
+		child.stderr.on('data', (data) => {
+			stderr += data.toString();
+		});
+		child.on('error', reject);
+		child.on('close', (code) => {
+			if (code === 0) {
+				resolve({ stdout, stderr });
+				return;
+			}
+			reject(new Error(stderr || `${command} exited with code ${code}`));
+		});
+	});
+}
+
+function runProcessBinary(command, args, options = {}) {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, args, options);
+		const chunks = [];
+		let stderr = '';
+		child.stdout.on('data', (data) => {
+			chunks.push(Buffer.from(data));
+		});
+		child.stderr.on('data', (data) => {
+			stderr += data.toString();
+		});
+		child.on('error', reject);
+		child.on('close', (code) => {
+			if (code === 0) {
+				resolve({ stdout: Buffer.concat(chunks), stderr });
+				return;
+			}
+			reject(new Error(stderr || `${command} exited with code ${code}`));
+		});
+	});
+}
+
+async function fileExists(path) {
+	try {
+		await access(path, fsConstants.F_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function ensureParentDir(filePath) {
+	const dir = path.dirname(filePath);
+	await mkdir(dir, { recursive: true });
+}
+
+function createSegmentationUnavailable(message) {
+	return {
+		error:
+			message ||
+			'Segmentation service is not configured in this web container. Configure SEGMENTATION_API_URL.'
+	};
+}
+
+function getWaveformPeaksFromF32Buffer(buffer, points = WAVEFORM_POINTS) {
+	if (!buffer || buffer.length < 4) return [];
+
+	const sampleCount = Math.floor(buffer.length / 4);
+	if (sampleCount <= 0) return [];
+
+	const view = new DataView(buffer.buffer, buffer.byteOffset, sampleCount * 4);
+	const bins = Math.min(points, sampleCount);
+	const binSize = Math.ceil(sampleCount / bins);
+	const peaks = new Array(bins).fill(0);
+
+	for (let i = 0; i < bins; i++) {
+		const start = i * binSize;
+		const end = Math.min(sampleCount, start + binSize);
+		let max = 0;
+
+		for (let s = start; s < end; s++) {
+			const value = Math.abs(view.getFloat32(s * 4, true));
+			if (value > max) max = value;
+		}
+
+		peaks[i] = Math.max(0, Math.min(1, Number(max.toFixed(5))));
+	}
+
+	return peaks;
+}
+
+function msToSeconds(ms) {
+	return String(Math.max(0, Number(ms || 0)) / 1000);
+}
+
+const server = createServer(async (req, res) => {
+	try {
+		const requestUrl = new URL(req.url || '/', 'http://localhost');
+		const pathname = requestUrl.pathname;
+
+		if (req.method === 'GET' && pathname === '/health') {
+			sendJson(res, 200, { ok: true, service: 'qurancaption-api' });
+			return;
+		}
+
+		if (req.method === 'GET' && pathname === '/api/export/progress') {
+			const exportId = String(requestUrl.searchParams.get('exportId') || '');
+			const status = exportStatuses.get(exportId) || null;
+			sendJson(res, 200, status || { exportId, state: 'idle', progress: 0, done: true });
+			return;
+		}
+
+		if (req.method === 'GET' && pathname === '/api/files/stream') {
+			const filePath = String(requestUrl.searchParams.get('path') || '');
+			if (!filePath || !(await fileExists(filePath))) {
+				res.writeHead(404);
+				res.end('File not found');
+				return;
+			}
+
+			const fileStat = await stat(filePath);
+			const fileSize = fileStat.size;
+			const contentType = getMimeType(filePath);
+			const range = req.headers.range;
+
+			if (range) {
+				const match = /bytes=(\d*)-(\d*)/.exec(range);
+				if (!match) {
+					res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+					res.end();
+					return;
+				}
+				const start = match[1] ? Number(match[1]) : 0;
+				const end = match[2] ? Number(match[2]) : fileSize - 1;
+				if (start >= fileSize || end >= fileSize || start > end) {
+					res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+					res.end();
+					return;
+				}
+
+				res.writeHead(206, {
+					'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+					'Accept-Ranges': 'bytes',
+					'Content-Length': end - start + 1,
+					'Content-Type': contentType
+				});
+				fs.createReadStream(filePath, { start, end }).pipe(res);
+				return;
+			}
+
+			res.writeHead(200, {
+				'Content-Length': fileSize,
+				'Content-Type': contentType,
+				'Accept-Ranges': 'bytes',
+				'Content-Disposition': `attachment; filename="${path.basename(filePath)}"`
+			});
+			fs.createReadStream(filePath).pipe(res);
+			return;
+		}
+
+		if (req.method === 'GET' && pathname === '/api/files/exists') {
+			const filePath = String(requestUrl.searchParams.get('path') || '');
+			sendJson(res, 200, { exists: Boolean(filePath) && (await fileExists(filePath)) });
+			return;
+		}
+
+		if (req.method !== 'POST') {
+			sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+			return;
+		}
+
+		if (pathname === '/api/upload') {
+			const uploadDir = path.join(os.tmpdir(), 'quran_caption_uploads');
+			await mkdir(uploadDir, { recursive: true });
+
+			const form = formidable({
+				uploadDir,
+				keepExtensions: true,
+				maxFileSize: 2000 * 1024 * 1024, // 2GB
+			});
+
+			form.parse(req, (err, fields, files) => {
+				if (err) {
+					sendJson(res, 400, { error: 'UPLOAD_FAILED', details: String(err) });
+					return;
+				}
+
+				// formidable v3 puts files in an array even if it's single
+				const fileArray = Array.isArray(files.file) ? files.file : (files.file ? [files.file] : []);
+				if (fileArray.length === 0) {
+					sendJson(res, 400, { error: 'NO_FILE_PROVIDED' });
+					return;
+				}
+
+				const uploaded = fileArray.map(f => ({
+					originalFilename: f.originalFilename,
+					newFilename: f.newFilename,
+					filepath: f.filepath,
+					mimetype: f.mimetype,
+					size: f.size
+				}));
+
+				sendJson(res, 200, { files: uploaded });
+			});
+			return;
+		}
+
+		const body = await parseJsonBody(req);
+
+		if (pathname === '/api/media/duration') {
+			const filePath = String(body.filePath || '');
+			if (!filePath || !(await fileExists(filePath))) {
+				sendJson(res, 200, -1);
+				return;
+			}
+
+			const result = await runProcess('ffprobe', [
+				'-v',
+				'quiet',
+				'-show_entries',
+				'format=duration',
+				'-of',
+				'csv=p=0',
+				filePath
+			]);
+
+			const durationSeconds = Number(result.stdout.trim());
+			sendJson(res, 200, Number.isFinite(durationSeconds) ? Math.round(durationSeconds * 1000) : -1);
+			return;
+		}
+
+		if (pathname === '/api/media/video-dimensions') {
+			const filePath = String(body.filePath || '');
+			if (!filePath || !(await fileExists(filePath))) {
+				sendJson(res, 404, { error: 'FILE_NOT_FOUND', filePath });
+				return;
+			}
+
+			const result = await runProcess('ffprobe', [
+				'-v',
+				'quiet',
+				'-print_format',
+				'json',
+				'-show_streams',
+				'-select_streams',
+				'v:0',
+				filePath
+			]);
+
+			const data = JSON.parse(result.stdout || '{}');
+			const stream = data?.streams?.[0] || {};
+			sendJson(res, 200, {
+				width: Number(stream.width || 0),
+				height: Number(stream.height || 0)
+			});
+			return;
+		}
+
+		if (pathname === '/api/media/waveform') {
+			const filePath = String(body.filePath || '');
+			if (!filePath || !(await fileExists(filePath))) {
+				sendJson(res, 200, []);
+				return;
+			}
+
+			const result = await runProcessBinary('ffmpeg', [
+				'-v',
+				'error',
+				'-i',
+				filePath,
+				'-ac',
+				'1',
+				'-ar',
+				'8000',
+				'-f',
+				'f32le',
+				'-'
+			]);
+
+			sendJson(res, 200, getWaveformPeaksFromF32Buffer(result.stdout));
+			return;
+		}
+
+		if (pathname === '/api/media/cut-audio') {
+			const sourcePath = String(body.sourcePath || '');
+			const outputPath = String(body.outputPath || '');
+			if (!sourcePath || !outputPath || !(await fileExists(sourcePath))) {
+				sendJson(res, 400, { error: 'INVALID_PATHS' });
+				return;
+			}
+
+			const startMs = Number(body.startMs || 0);
+			const endMs = Number(body.endMs || 0);
+			const durationMs = Math.max(0, endMs - startMs);
+			if (durationMs <= 0) {
+				sendJson(res, 400, { error: 'INVALID_RANGE' });
+				return;
+			}
+
+			await ensureParentDir(outputPath);
+			await runProcess('ffmpeg', [
+				'-ss',
+				msToSeconds(startMs),
+				'-t',
+				msToSeconds(durationMs),
+				'-i',
+				sourcePath,
+				'-c',
+				'copy',
+				'-y',
+				outputPath
+			]);
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/media/cut-video') {
+			const sourcePath = String(body.sourcePath || '');
+			const outputPath = String(body.outputPath || '');
+			if (!sourcePath || !outputPath || !(await fileExists(sourcePath))) {
+				sendJson(res, 400, { error: 'INVALID_PATHS' });
+				return;
+			}
+
+			const startMs = Number(body.startMs || 0);
+			const endMs = Number(body.endMs || 0);
+			const durationMs = Math.max(0, endMs - startMs);
+			if (durationMs <= 0) {
+				sendJson(res, 400, { error: 'INVALID_RANGE' });
+				return;
+			}
+
+			await ensureParentDir(outputPath);
+			await runProcess('ffmpeg', [
+				'-ss',
+				msToSeconds(startMs),
+				'-t',
+				msToSeconds(durationMs),
+				'-i',
+				sourcePath,
+				'-c',
+				'copy',
+				'-y',
+				outputPath
+			]);
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/media/concat-audio') {
+			const sourcePaths = Array.isArray(body.sourcePaths)
+				? body.sourcePaths.map((p) => String(p))
+				: [];
+			const outputPath = String(body.outputPath || '');
+			if (!outputPath || sourcePaths.length === 0) {
+				sendJson(res, 400, { error: 'INVALID_INPUT' });
+				return;
+			}
+
+			await ensureParentDir(outputPath);
+			const listFile = path.join(
+				os.tmpdir(),
+				`qc_concat_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`
+			);
+			const listBody = sourcePaths
+				.map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
+				.join('\n');
+			await writeFile(listFile, `${listBody}\n`, 'utf8');
+			try {
+				await runProcess('ffmpeg', [
+					'-f',
+					'concat',
+					'-safe',
+					'0',
+					'-i',
+					listFile,
+					'-c',
+					'copy',
+					'-y',
+					outputPath
+				]);
+			} finally {
+				await unlink(listFile).catch(() => { });
+			}
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/media/convert-audio-cbr') {
+			const filePath = String(body.filePath || '');
+			if (!filePath || !(await fileExists(filePath))) {
+				sendJson(res, 404, { error: 'FILE_NOT_FOUND' });
+				return;
+			}
+
+			const ext = path.extname(filePath) || '.mp3';
+			const stem = path.basename(filePath, ext);
+			const tempPath = path.join(path.dirname(filePath), `${stem}_temp.mp3`);
+			const args = [
+				'-i',
+				filePath,
+				'-vn',
+				'-c:a',
+				'libmp3lame',
+				'-b:a',
+				'192k',
+				'-ar',
+				'44100',
+				'-ac',
+				'2',
+				'-f',
+				'mp3',
+				'-y',
+				tempPath
+			];
+
+			await runProcess('ffmpeg', args);
+			await rm(filePath, { force: true });
+			await rename(tempPath, filePath).catch(async () => {
+				const data = await readFile(tempPath);
+				await writeFile(filePath, data);
+				await unlink(tempPath).catch(() => { });
+			});
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/media/system-fonts') {
+			try {
+				const result = await runProcess('sh', ['-lc', "fc-list : family | sed 's/,.*//' | sort -u"]);
+				const fonts = result.stdout
+					.split('\n')
+					.map((v) => v.trim())
+					.filter(Boolean);
+				sendJson(res, 200, fonts);
+			} catch {
+				sendJson(res, 200, []);
+			}
+			return;
+		}
+
+		if (pathname === '/api/media/open-file-location') {
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/files/save-text') {
+			const location = String(body.location || '');
+			const content = String(body.content || '');
+			if (!location) {
+				sendJson(res, 400, { error: 'INVALID_PATH' });
+				return;
+			}
+			await ensureParentDir(location);
+			await writeFile(location, content, 'utf8');
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/files/save-binary') {
+			const outputPath = String(body.path || '');
+			const content = body.content;
+			if (!outputPath) {
+				sendJson(res, 400, { error: 'INVALID_PATH' });
+				return;
+			}
+			await ensureParentDir(outputPath);
+
+			let buffer;
+			if (Array.isArray(content)) {
+				buffer = Buffer.from(content);
+			} else if (typeof content === 'string') {
+				buffer = Buffer.from(content, 'base64');
+			} else {
+				sendJson(res, 400, { error: 'INVALID_CONTENT' });
+				return;
+			}
+
+			await writeFile(outputPath, buffer);
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/files/download') {
+			const url = String(body.url || '');
+			const outputPath = String(body.path || '');
+			if (!url || !outputPath) {
+				sendJson(res, 400, { error: 'INVALID_INPUT' });
+				return;
+			}
+			await ensureParentDir(outputPath);
+
+			const maxRetries = 3;
+			let lastError = null;
+			for (let attempt = 1; attempt <= maxRetries; attempt++) {
+				try {
+					const controller = new AbortController();
+					const timeout = setTimeout(() => controller.abort(), 15 * 60 * 1000);
+					const response = await fetch(url, {
+						signal: controller.signal,
+						headers: {
+							'User-Agent': 'QuranCaption/3',
+							Accept: '*/*',
+							'Accept-Encoding': 'identity'
+						}
+					});
+					clearTimeout(timeout);
+
+					if (!response.ok) {
+						lastError = `HTTP_${response.status}`;
+						continue;
+					}
+
+					const data = Buffer.from(await response.arrayBuffer());
+					await writeFile(outputPath, data);
+					sendJson(res, 200, null);
+					return;
+				} catch (error) {
+					lastError = error instanceof Error ? error.message : String(error);
+				}
+			}
+
+			sendJson(res, 502, { error: 'DOWNLOAD_FAILED', details: lastError });
+			return;
+		}
+
+		if (pathname === '/api/files/delete') {
+			const filePath = String(body.path || '');
+			if (!filePath) {
+				sendJson(res, 400, { error: 'INVALID_PATH' });
+				return;
+			}
+			await rm(filePath, { force: true });
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/files/copy') {
+			const sourcePath = String(body.source || '');
+			const targetPath = String(body.target || '');
+			if (!sourcePath || !targetPath) {
+				sendJson(res, 400, { error: 'INVALID_PATH' });
+				return;
+			}
+			await ensureParentDir(targetPath);
+			await copyFile(sourcePath, targetPath);
+			sendJson(res, 200, null);
+			return;
+		}
+
+		if (pathname === '/api/downloads/youtube') {
+			const url = String(body.url || '');
+			const type = String(body.type || 'audio');
+			const downloadPath = String(body.downloadPath || '');
+			if (!url || !downloadPath) {
+				sendJson(res, 400, { error: 'INVALID_INPUT' });
+				return;
+			}
+
+			await mkdir(downloadPath, { recursive: true });
+			const outTemplate = path.join(downloadPath, '%(title)s.%(ext)s');
+			const format = type === 'video' ? 'bestvideo+bestaudio/best' : 'bestaudio/best';
+
+			const result = await runProcess('yt-dlp', [
+				'--no-playlist',
+				'--print',
+				'after_move:filepath',
+				'-f',
+				format,
+				'-o',
+				outTemplate,
+				url
+			]);
+			const lines = result.stdout
+				.split('\n')
+				.map((v) => v.trim())
+				.filter(Boolean);
+			const downloaded = lines[lines.length - 1];
+			sendJson(res, 200, downloaded || null);
+			return;
+		}
+
+		if (pathname === '/api/segmentation/check-local') {
+			let pythonInstalled = false;
+			try {
+				await runProcess('python3', ['--version']);
+				pythonInstalled = true;
+			} catch {
+				pythonInstalled = false;
+			}
+
+			sendJson(res, 200, {
+				ready: false,
+				pythonInstalled,
+				packagesInstalled: false,
+				message: 'Local segmentation is not enabled in web mode.',
+				engines: {
+					legacy: {
+						ready: false,
+						venvExists: false,
+						packagesInstalled: false,
+						usable: false,
+						message: 'Unavailable in web mode'
+					},
+					multi: {
+						ready: false,
+						venvExists: false,
+						packagesInstalled: false,
+						usable: false,
+						tokenRequired: true,
+						tokenProvided: Boolean(String(body.hfToken || '').trim()),
+						message: 'Unavailable in web mode'
+					}
+				}
+			});
+			return;
+		}
+
+		if (pathname === '/api/segmentation/install-local') {
+			sendJson(res, 200, createSegmentationUnavailable('Local segmentation install unavailable in web mode.'));
+			return;
+		}
+
+		if (pathname === '/api/segmentation/local-legacy' || pathname === '/api/segmentation/local-multi') {
+			sendJson(res, 200, createSegmentationUnavailable('Local segmentation unavailable in web mode.'));
+			return;
+		}
+
+		if (pathname === '/api/segmentation/cloud') {
+			const baseUrl = String(process.env.SEGMENTATION_API_URL || '').trim();
+			if (!baseUrl) {
+				sendJson(res, 200, createSegmentationUnavailable());
+				return;
+			}
+
+			const response = await fetch(baseUrl, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(body)
+			});
+
+			const text = await response.text();
+			let payload;
+			try {
+				payload = JSON.parse(text);
+			} catch {
+				payload = {
+					error: `Segmentation API returned non-JSON response (${response.status}).`
+				};
+			}
+
+			if (!response.ok) {
+				sendJson(res, 200, {
+					error:
+						payload?.error ||
+						`Segmentation API request failed with status ${response.status}.`
+				});
+				return;
+			}
+
+			sendJson(res, 200, payload);
+			return;
+		}
+
+		if (pathname === '/api/export/video') {
+			const exportId = String(body.exportId || '');
+			const imgsFolder = String(body.imgsFolder || '');
+			const finalFilePath = String(body.finalFilePath || '');
+			const fps = Math.max(1, Number(body.fps || 30));
+			const duration = Math.max(0.1, Number(body.duration || 1) / 1000);
+			const startTime = Math.max(0, Number(body.startTime || 0) / 1000);
+			const audios = Array.isArray(body.audios) ? body.audios.map((a) => String(a)) : [];
+
+			if (!exportId || !imgsFolder || !finalFilePath) {
+				sendJson(res, 400, { error: 'INVALID_EXPORT_PAYLOAD' });
+				return;
+			}
+
+			await ensureParentDir(finalFilePath);
+			const imagePattern = path.join(imgsFolder, '%d.png');
+			const firstAudio = audios.find(Boolean);
+			const ffmpegArgs = [
+				'-y',
+				'-stats',
+				'-framerate',
+				String(fps),
+				'-start_number',
+				'0',
+				'-i',
+				imagePattern
+			];
+
+			if (firstAudio && (await fileExists(firstAudio))) {
+				ffmpegArgs.push('-ss', String(startTime), '-t', String(duration), '-i', firstAudio);
+			}
+
+			ffmpegArgs.push('-t', String(duration), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', String(fps));
+
+			if (firstAudio && (await fileExists(firstAudio))) {
+				ffmpegArgs.push('-c:a', 'aac', '-shortest');
+			}
+
+			ffmpegArgs.push(finalFilePath);
+
+			exportStatuses.set(exportId, {
+				exportId,
+				state: 'Initializing...',
+				progress: 0,
+				currentTime: 0,
+				totalTime: Math.round(duration * 1000),
+				done: false
+			});
+
+			const child = spawn('ffmpeg', ffmpegArgs);
+			activeExports.set(exportId, child);
+			await new Promise((resolve, reject) => {
+				let stderr = '';
+
+				const updateProgressFromChunk = (chunk) => {
+					const text = chunk.toString();
+					stderr += text;
+					const matches = Array.from(text.matchAll(/time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/g));
+					if (matches.length === 0) return;
+					const last = matches[matches.length - 1];
+					const h = Number(last[1] || 0);
+					const m = Number(last[2] || 0);
+					const s = Number(last[3] || 0);
+					const currentSeconds = h * 3600 + m * 60 + s;
+					const currentMs = Math.round(currentSeconds * 1000);
+					const totalMs = Math.round(duration * 1000);
+					const progress = Math.max(0, Math.min(100, (currentMs / Math.max(1, totalMs)) * 100));
+					exportStatuses.set(exportId, {
+						exportId,
+						state: 'Creating Video',
+						progress,
+						currentTime: currentMs,
+						totalTime: totalMs,
+						done: false
+					});
+				};
+
+				child.stderr.on('data', updateProgressFromChunk);
+				child.on('error', (err) => reject(err));
+				child.on('close', (code) => {
+					activeExports.delete(exportId);
+					if (code === 0) {
+						exportStatuses.set(exportId, {
+							exportId,
+							state: 'Exported',
+							progress: 100,
+							currentTime: Math.round(duration * 1000),
+							totalTime: Math.round(duration * 1000),
+							done: true
+						});
+						resolve(null);
+						return;
+					}
+					exportStatuses.set(exportId, {
+						exportId,
+						state: 'Error',
+						progress: 100,
+						currentTime: 0,
+						totalTime: Math.round(duration * 1000),
+						errorLog: stderr || `ffmpeg exited with code ${code}`,
+						done: true
+					});
+					reject(new Error(stderr || `ffmpeg exited with ${code}`));
+				});
+			});
+
+			sendJson(res, 200, finalFilePath);
+			return;
+		}
+
+		if (pathname === '/api/export/concat-videos') {
+			const videoPaths = Array.isArray(body.videoPaths) ? body.videoPaths.map((v) => String(v)) : [];
+			const outputPath = String(body.outputPath || '');
+			if (!outputPath || videoPaths.length === 0) {
+				sendJson(res, 400, { error: 'INVALID_INPUT' });
+				return;
+			}
+
+			await ensureParentDir(outputPath);
+			const listFile = path.join(
+				os.tmpdir(),
+				`qc_concat_video_${Date.now()}_${Math.random().toString(36).slice(2)}.txt`
+			);
+			const listBody = videoPaths
+				.map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
+				.join('\n');
+			await writeFile(listFile, `${listBody}\n`, 'utf8');
+			try {
+				await runProcess('ffmpeg', [
+					'-f',
+					'concat',
+					'-safe',
+					'0',
+					'-i',
+					listFile,
+					'-c',
+					'copy',
+					'-y',
+					outputPath
+				]);
+			} finally {
+				await unlink(listFile).catch(() => { });
+			}
+			sendJson(res, 200, outputPath);
+			return;
+		}
+
+		if (pathname === '/api/export/cancel') {
+			const exportId = String(body.exportId || '');
+			const child = activeExports.get(exportId);
+			if (!child) {
+				sendJson(res, 200, `No active export found for exportId=${exportId}`);
+				return;
+			}
+
+			child.kill('SIGTERM');
+			activeExports.delete(exportId);
+			exportStatuses.set(exportId, {
+				exportId,
+				state: 'Canceled',
+				progress: 100,
+				currentTime: 0,
+				totalTime: 0,
+				done: true
+			});
+			sendJson(res, 200, `Export canceled: ${exportId}`);
+			return;
+		}
+
+		const unimplementedRoutes = new Set([]);
+
+		if (unimplementedRoutes.has(pathname || '')) {
+			notImplemented(res, pathname);
+			return;
+		}
+
+		sendJson(res, 404, { error: 'NOT_FOUND', path: pathname });
+	} catch (error) {
+		sendJson(res, 500, {
+			error: 'INTERNAL_ERROR',
+			message: error instanceof Error ? error.message : String(error)
+		});
+	}
+});
+
+server.listen(PORT, () => {
+	console.log(`qurancaption-api listening on :${PORT}`);
+});

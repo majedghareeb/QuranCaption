@@ -1,0 +1,708 @@
+[
+	{
+		"id": "general",
+		"name": "General",
+		"description": "General styling options for subtitles",
+		"icon": "settings",
+		"styles": [
+			{
+				"id": "show-subtitles",
+				"name": "Show Subtitles",
+				"description": "Toggle the visibility of subtitles",
+				"value": true,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "visibility"
+			},
+			{
+				"id": "show-verse-number",
+				"name": "Show Verse Number",
+				"description": "Toggle the visibility of verse numbers",
+				"value": true,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "123"
+			},
+			{
+				"id": "show-decorative-brackets",
+				"name": "Decorative Brackets",
+				"description": "Wrap Arabic subtitle text with decorative brackets",
+				"value": false,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "format_quote"
+			},
+			{
+				"id": "decorative-brackets-font-family",
+				"name": "Decorative Brackets Font",
+				"description": "Choose a font only for decorative brackets",
+				"value": "Hafs",
+				"valueType": "brackets-font",
+				"options": [
+					"Hafs",
+					"Noto Naskh Arabic",
+					"Amiri",
+					"Scheherazade New",
+					"Lateef",
+					"Aref Ruqaa",
+					"Markazi Text"
+				],
+				"css": "",
+				"tailwind": false,
+				"icon": "font_download"
+			},
+			{
+				"id": "verse-number-format",
+				"name": "Verse Number Format",
+				"description": "Change the format of verse numbers. Use <number> tag to customize.",
+				"value": "<number>. ",
+				"valueType": "text",
+				"css": "",
+				"tailwind": false,
+				"icon": "text_format"
+			},
+			{
+				"id": "verse-number-position",
+				"name": "Verse Number Position",
+				"description": "Set the position of verse numbers",
+				"value": "before",
+				"valueType": "select",
+				"options": ["before", "after"],
+				"css": "",
+				"tailwind": false,
+				"icon": "123"
+			}
+		]
+	},
+	{
+		"id": "text",
+		"name": "Text Styling",
+		"description": "Control the appearance and formatting of subtitle text",
+		"icon": "text_fields",
+		"styles": [
+			{
+				"id": "text-color",
+				"name": "Text Color",
+				"description": "Change the color of the text",
+				"value": "#ffffff",
+				"valueType": "color",
+				"css": "color: {value};",
+				"tailwind": false,
+				"icon": "palette"
+			},
+			{
+				"id": "font-size",
+				"name": "Font Size",
+				"description": "Adjust the size of the text",
+				"value": 60,
+				"valueType": "number",
+				"valueMin": 16,
+				"valueMax": 200,
+				"css": "font-size: {value}px;",
+				"tailwind": false,
+				"icon": "format_size"
+			},
+			{
+				"id": "font-family",
+				"name": "Font Family",
+				"description": "Select the font family for the text",
+				"value": "Candara",
+				"valueType": "select",
+				"options": [],
+				"css": "font-family: '{value}', sans-serif;",
+				"tailwind": false,
+				"icon": "font_download"
+			},
+			{
+				"id": "font-weight",
+				"name": "Font Weight",
+				"description": "Set the thickness of the font",
+				"value": "normal",
+				"valueType": "select",
+				"options": ["normal", "bold", "lighter", "bolder"],
+				"css": "font-weight: {value};",
+				"tailwind": false,
+				"icon": "format_bold"
+			},
+			{
+				"id": "enable-italic",
+				"name": "Enable Italic",
+				"description": "Enable italic styling for the text",
+				"value": false,
+				"valueType": "boolean",
+				"css": "font-style: italic;",
+				"tailwind": false,
+				"icon": "format_italic"
+			},
+			{
+				"id": "text-transform",
+				"name": "Text Transform",
+				"description": "Transform the case of the text",
+				"value": "none",
+				"valueType": "select",
+				"options": ["none", "uppercase", "lowercase", "capitalize"],
+				"css": "text-transform: {value};",
+				"tailwind": false,
+				"icon": "text_format"
+			},
+			{
+				"id": "letter-spacing",
+				"name": "Letter Spacing",
+				"description": "Adjust spacing between characters",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": -10,
+				"valueMax": 20,
+				"css": "letter-spacing: {value}px;",
+				"tailwind": false,
+				"icon": "horizontal_distribute"
+			},
+			{
+				"id": "word-spacing",
+				"name": "Word Spacing",
+				"description": "Adjust spacing between words",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 60,
+				"css": "word-spacing: {value}px;",
+				"tailwind": false,
+				"icon": "horizontal_distribute"
+			},
+			{
+				"id": "line-height",
+				"name": "Line Height",
+				"description": "Adjust spacing between lines",
+				"value": 1.2,
+				"valueType": "number",
+				"valueMin": 0.8,
+				"valueMax": 3,
+				"step": 0.1,
+				"css": "line-height: {value};",
+				"tailwind": false,
+				"icon": "format_line_spacing"
+			},
+			{
+				"id": "max-height",
+				"name": "Max Height (Make Text Fit)",
+				"description": "Limit text height and auto-adjust font size to fit. 0 = no limit.",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 800,
+				"css": "max-height: {value}px; height: {value}px;",
+				"tailwind": false,
+				"icon": "height"
+			},
+			{
+				"id": "reactive-font-size",
+				"name": "Reactive Font Size",
+				"description": "Used by the 'Make Text Fit' feature to adjust font size based on container size",
+				"value": "none",
+				"valueType": "number",
+				"valueMin": 10,
+				"valueMax": 100,
+				"step": 1,
+				"css": "font-size: {value}px !important;",
+				"tailwind": false,
+				"icon": "height"
+			}
+		]
+	},
+	{
+		"id": "positioning",
+		"name": "Position & Layout",
+		"description": "Control the position and spacing of subtitles on screen",
+		"icon": "open_with",
+		"styles": [
+			{
+				"id": "reactive-y-position",
+				"name": "Reactive Y Position",
+				"description": "Used if the 'Make Text Fit' feature is not set to adjust Y position based on other subtitles positions so that they do not overlap",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": -600,
+				"valueMax": 600,
+				"step": 1,
+				"css": "--reactive-y-position: {value}px;",
+				"tailwind": false,
+				"icon": "height"
+			},
+			{
+				"id": "vertical-position",
+				"name": "Vertical Position",
+				"description": "Change the vertical position of the text (pixels from center)",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": -540,
+				"valueMax": 540,
+				"css": "--translate-y: calc({value}px + var(--reactive-y-position));",
+				"tailwind": false,
+				"icon": "vertical_align_center"
+			},
+			{
+				"id": "horizontal-position",
+				"name": "Horizontal Position",
+				"description": "Change the horizontal position of the text (pixels from center)",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": -960,
+				"valueMax": 960,
+				"css": "--translate-x: {value}px; transform: translate(var(--translate-x), var(--translate-y)) rotate(var(--rotation)) scale(var(--scale));",
+				"tailwind": false,
+				"icon": "horizontal_rule"
+			},
+			{
+				"id": "width",
+				"name": "Width",
+				"description": "Set width of subtitle container",
+				"value": 80,
+				"valueType": "number",
+				"valueMin": 10,
+				"valueMax": 100,
+				"css": "width: {value}%;",
+				"tailwind": false,
+				"icon": "width_full"
+			},
+			{
+				"id": "horizontal-text-alignment",
+				"name": "Horizontal Text Alignment",
+				"description": "Set the alignment of the text",
+				"value": "center",
+				"valueType": "select",
+				"options": ["left", "center", "right", "justify"],
+				"css": {
+					"left": "text-align: left; justify-content: flex-start;",
+					"center": "text-align: center; justify-content: center;",
+					"right": "text-align: right; justify-content: flex-end;",
+					"justify": "text-align: justify; justify-content: space-between;"
+				},
+				"tailwind": false,
+				"icon": "format_align_center"
+			},
+			{
+				"id": "vertical-text-alignment",
+				"name": "Vertical Text Alignment",
+				"description": "Align text vertically when paragraph height is large",
+				"value": "center",
+				"valueType": "select",
+				"options": ["top", "center", "bottom"],
+				"css": {
+					"top": "display: flex; align-items: flex-start;",
+					"center": "display: flex; align-items: center;",
+					"bottom": "display: flex; align-items: flex-end;"
+				},
+				"tailwind": false,
+				"icon": "vertical_align_center"
+			}
+		]
+	},
+	{
+		"id": "background",
+		"name": "Background & Container",
+		"description": "Style the background and container of subtitles",
+		"icon": "square",
+		"styles": [
+			{
+				"id": "background-enable",
+				"name": "Enable Background",
+				"description": "Enable or disable background styling",
+				"value": false,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "toggle_on"
+			},
+			{
+				"id": "background-color",
+				"name": "Background Color",
+				"description": "Add a background color behind the text",
+				"value": "rgba(0,0,0,0.8)",
+				"valueType": "color",
+				"css": "",
+				"tailwind": false,
+				"icon": "format_color_fill"
+			},
+			{
+				"id": "background-opacity",
+				"name": "Background Opacity",
+				"description": "Control the transparency of the background",
+				"value": 80,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 1,
+				"step": 0.01,
+				"css": "--background-opacity: {value};",
+				"tailwind": false,
+				"icon": "opacity"
+			},
+			{
+				"id": "border-radius",
+				"name": "Border Radius",
+				"description": "Round the corners of the background",
+				"value": 8,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 100,
+				"css": "border-radius: {value}px;",
+				"tailwind": false,
+				"icon": "rounded_corner"
+			},
+			{
+				"id": "background-css",
+				"name": "Custom CSS for Background",
+				"description": "Write any CSS for custom Background (gradient, pattern, ...). Use !important if needed. Exemple: background: linear-gradient(to right, #ff0000, #0000ff) !important;",
+				"value": "",
+				"valueType": "text",
+				"css": "{value}",
+				"tailwind": false,
+				"icon": "code"
+			}
+		]
+	},
+	{
+		"id": "border",
+		"name": "Container Border",
+		"description": "Add borders around subtitle containers",
+		"icon": "border_all",
+		"styles": [
+			{
+				"id": "border-enable",
+				"name": "Enable Border",
+				"description": "Enable or disable container border",
+				"value": false,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "toggle_on"
+			},
+			{
+				"id": "border-width",
+				"name": "Border Width",
+				"description": "Set the width of the border",
+				"value": 2,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 20,
+				"step": 0.5,
+				"css": "border: {value}px solid;",
+				"tailwind": false,
+				"icon": "line_weight"
+			},
+			{
+				"id": "border-color",
+				"name": "Border Color",
+				"description": "Set the color of the border",
+				"value": "#ffffff",
+				"valueType": "color",
+				"css": "border-color: {value};",
+				"tailwind": false,
+				"icon": "palette"
+			},
+			{
+				"id": "border-style",
+				"name": "Border Style",
+				"description": "Choose the style of the border",
+				"value": "solid",
+				"valueType": "select",
+				"options": ["solid", "dashed", "dotted", "double", "groove", "ridge"],
+				"css": "border-style: {value};",
+				"tailwind": false,
+				"icon": "more_horiz"
+			}
+		]
+	},
+	{
+		"id": "shadow",
+		"name": "Shadow Effects",
+		"description": "Add shadow effects to text and containers",
+		"icon": "filter_drama",
+		"styles": [
+			{
+				"id": "shadow-enable",
+				"name": "Enable Shadows",
+				"description": "Enable or disable shadow effects",
+				"value": false,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "toggle_on"
+			},
+			{
+				"id": "text-shadow",
+				"name": "Text Shadow",
+				"description": "Add shadow effect to the text",
+				"value": 4,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 20,
+				"css": "text-shadow: {value}px {value}px 8px var(--text-shadow-color);",
+				"tailwind": false,
+				"icon": "text_fields"
+			},
+			{
+				"id": "text-shadow-color",
+				"name": "Text Shadow Color",
+				"description": "Set the color of the text shadow",
+				"value": "#000000",
+				"valueType": "color",
+				"css": "--text-shadow-color: {value};",
+				"tailwind": false,
+				"icon": "palette"
+			},
+			{
+				"id": "box-shadow",
+				"name": "Container Shadow",
+				"description": "Add shadow to the subtitle container",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 40,
+				"css": "box-shadow: 0 {value}px {value}px var(--box-shadow-color);",
+				"tailwind": false,
+				"icon": "square"
+			},
+			{
+				"id": "box-shadow-color",
+				"name": "Container Shadow Color",
+				"description": "Set the color of the container shadow",
+				"value": "#000000",
+				"valueType": "color",
+				"css": "--box-shadow-color: {value};",
+				"tailwind": false,
+				"icon": "palette"
+			}
+		]
+	},
+	{
+		"id": "outline",
+		"name": "Text Outline",
+		"description": "Add outlines and strokes around text",
+		"icon": "border_outer",
+		"styles": [
+			{
+				"id": "outline-enable",
+				"name": "Enable Outline",
+				"description": "Enable or disable text outline",
+				"value": false,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "toggle_on"
+			},
+			{
+				"id": "text-outline",
+				"name": "Outline Width",
+				"description": "Set the width of the text outline (shadow-based for better Arabic support)",
+				"value": 0.25,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 10,
+				"step": 0.01,
+				"css": "filter: drop-shadow({value}px 0 0 var(--text-outline-color)) drop-shadow(-{value}px 0 0 var(--text-outline-color)) drop-shadow(0 {value}px 0 var(--text-outline-color)) drop-shadow(0 -{value}px 0 var(--text-outline-color)) drop-shadow({value}px {value}px 0 var(--text-outline-color)) drop-shadow(-{value}px -{value}px 0 var(--text-outline-color)) drop-shadow({value}px -{value}px 0 var(--text-outline-color)) drop-shadow(-{value}px {value}px 0 var(--text-outline-color)) !important;",
+				"tailwind": false,
+				"icon": "line_weight"
+			},
+			{
+				"id": "text-outline-color",
+				"name": "Outline Color",
+				"description": "Set the color of the text outline",
+				"value": "#000000",
+				"valueType": "color",
+				"css": "--text-outline-color: {value};",
+				"tailwind": false,
+				"icon": "palette"
+			}
+		]
+	},
+	{
+		"id": "text-glow",
+		"name": "Text Glow",
+		"description": "Add a glow effect to the text",
+		"icon": "wb_incandescent",
+		"styles": [
+			{
+				"id": "text-glow-enable",
+				"name": "Enable Glow",
+				"description": "Enable or disable text glow",
+				"value": false,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "toggle_on"
+			},
+			{
+				"id": "text-glow-color",
+				"name": "Glow Color",
+				"description": "Set the color of the text glow",
+				"value": "#ffffff",
+				"valueType": "color",
+				"css": "--text-glow-color: {value};  text-shadow: 0 0 calc(var(--text-glow-blur) * 0.5) var(--text-glow-color), 0 0 var(--text-glow-blur) var(--text-glow-color), 0 0 calc(var(--text-glow-blur) * 1.5) var(--text-glow-color), 0 0 calc(var(--text-glow-blur) * 2) var(--text-glow-color); filter: drop-shadow(0 0 var(--text-glow-blur) var(--text-glow-color)) brightness(calc(100% + 5 * 50%));",
+				"tailwind": false,
+				"icon": "palette"
+			},
+			{
+				"id": "text-glow-blur",
+				"name": "Glow Blur",
+				"description": "Set the blur radius of the text glow",
+				"value": 10,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 50,
+				"css": "--text-glow-blur: {value}px;",
+				"tailwind": false,
+				"icon": "blur_on"
+			}
+		]
+	},
+	{
+		"id": "text-neon",
+		"name": "Neon Effect",
+		"description": "Add a neon light effect to the text",
+		"icon": "light_mode",
+		"styles": [
+			{
+				"id": "text-neon-enable",
+				"name": "Enable Neon Effect",
+				"description": "Enable or disable neon effect",
+				"value": false,
+				"valueType": "boolean",
+				"css": "",
+				"tailwind": false,
+				"icon": "toggle_on"
+			},
+			{
+				"id": "text-neon-color",
+				"name": "Neon Color",
+				"description": "Set the color of the neon effect",
+				"value": "#00ff00",
+				"valueType": "color",
+				"css": "--text-neon-color: {value};",
+				"tailwind": false,
+				"icon": "palette"
+			},
+			{
+				"id": "text-intensity",
+				"name": "Neon Intensity",
+				"description": "Set the intensity of the neon effect",
+				"value": 10,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 50,
+				"css": "--text-neon-size: {value}px; color: var(--text-neon-color); text-shadow: 0 0 calc(var(--text-neon-size) * 0.5) var(--text-neon-color), 0 0 calc(var(--text-neon-size) * 1) var(--text-neon-color), 0 0 calc(var(--text-neon-size) * 2) var(--text-neon-color), 0 0 calc(var(--text-neon-size) * 4) var(--text-neon-color), 0 0 calc(var(--text-neon-size) * 8) var(--text-neon-color), 0 0 calc(var(--text-neon-size) * 9) var(--text-neon-color), 0 0 calc(var(--text-neon-size) * 10) var(--text-neon-color), 0 0 calc(var(--text-neon-size) * 15) var(--text-neon-color);",
+				"tailwind": false,
+				"icon": "blur_on"
+			}
+		]
+	},
+	{
+		"id": "effects",
+		"name": "Visual Effects",
+		"description": "Add visual effects and filters to enhance subtitle appearance",
+		"icon": "auto_fix_high",
+		"styles": [
+			{
+				"id": "opacity",
+				"name": "Text Opacity",
+				"description": "Control the transparency of the text",
+				"value": 1,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 1,
+				"step": 0.05,
+				"css": "",
+				"tailwind": false,
+				"icon": "opacity"
+			},
+			{
+				"id": "blur",
+				"name": "Blur Effect",
+				"description": "Apply blur effect to the text",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 20,
+				"css": "--blur: {value}px; filter: blur(var(--blur, 0px)) brightness(var(--brightness, 100%)) contrast(var(--contrast, 100%));",
+				"tailwind": false,
+				"icon": "blur_on"
+			},
+			{
+				"id": "brightness",
+				"name": "Brightness",
+				"description": "Adjust the brightness of the text",
+				"value": 100,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 200,
+				"css": "--brightness: {value}%;",
+				"tailwind": false,
+				"icon": "brightness_6"
+			},
+			{
+				"id": "contrast",
+				"name": "Contrast",
+				"description": "Adjust the contrast of the text",
+				"value": 100,
+				"valueType": "number",
+				"valueMin": 0,
+				"valueMax": 200,
+				"css": "--contrast: {value}%;",
+				"tailwind": false,
+				"icon": "contrast"
+			}
+		]
+	},
+	{
+		"id": "animation",
+		"name": "Animation & Transitions",
+		"description": "Add motion and transition effects to subtitles",
+		"icon": "animation",
+		"styles": [
+			{
+				"id": "scale",
+				"name": "Scale",
+				"description": "Scale the size of the subtitle",
+				"value": 100,
+				"valueType": "number",
+				"valueMin": 25,
+				"valueMax": 300,
+				"css": "--scale: {value}%;",
+				"tailwind": false,
+				"icon": "zoom_in"
+			},
+			{
+				"id": "rotation",
+				"name": "Rotation",
+				"description": "Rotate the subtitle in degrees",
+				"value": 0,
+				"valueType": "number",
+				"valueMin": -180,
+				"valueMax": 180,
+				"css": "--rotation: {value}deg;",
+				"tailwind": false,
+				"icon": "rotate_right"
+			}
+		]
+	},
+	{
+		"id": "custom-css",
+		"name": "Custom CSS",
+		"description": "Add your own custom CSS to fully customize subtitle appearance",
+		"icon": "code",
+		"styles": [
+			{
+				"id": "custom-css",
+				"name": "Custom CSS",
+				"description": "Write any custom CSS for subtitles. Use !important if needed.",
+				"value": "",
+				"valueType": "text",
+				"css": "{value}",
+				"tailwind": false,
+				"icon": "code"
+			}
+		]
+	}
+]

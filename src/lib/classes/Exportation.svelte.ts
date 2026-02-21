@@ -1,0 +1,113 @@
+import { SerializableBase } from './misc/SerializableBase';
+import { invokeBridge } from '$lib/platform/bridge';
+import { isTauri } from '$lib/platform/runtime';
+
+export enum ExportState {
+	WaitingForRecord = 'Waiting for Record',
+	Recording = 'Recording',
+	AddingAudio = 'Adding Audio',
+	Exported = 'Exported',
+	Error = 'Error',
+	Canceled = 'Canceled',
+	CreatingVideo = 'Creating Video',
+	CapturingFrames = 'Capturing Frames',
+	Initializing = 'Initializing...'
+}
+
+export enum ExportKind {
+	Video = 'Video',
+	Text = 'Text'
+}
+
+export default class Exportation extends SerializableBase {
+	exportId: number;
+	finalFileName: string;
+	finalFilePath: string;
+	exportKind: ExportKind;
+	exportLabel: string;
+	videoDimensions: { width: number; height: number };
+	videoLength: number;
+	videoStartTime: number;
+	videoEndTime: number;
+	verseRange: string;
+	currentState: ExportState;
+	percentageProgress: number;
+	currentTreatedTime: number;
+	errorLog: string;
+	fps: number;
+	date: string;
+
+	constructor(
+		exportId: number,
+		finalFileName: string,
+		finalFilePath: string,
+		videoDimensions: { width: number; height: number },
+		videoStartTime: number,
+		videoEndTime: number,
+		verseRange: string,
+		currentState: ExportState,
+		fps: number,
+		percentageProgress: number = 0,
+		currentTreatedTime: number = 0,
+		errorLog: string = '',
+		exportKind: ExportKind = ExportKind.Video,
+		exportLabel: string = ''
+	) {
+		super();
+		const safeStartTime = videoStartTime ?? 0;
+		const safeEndTime = videoEndTime ?? safeStartTime;
+		this.exportId = exportId;
+		this.finalFileName = finalFileName;
+		this.finalFilePath = finalFilePath;
+		this.exportKind = $state(exportKind ?? ExportKind.Video);
+		this.exportLabel = $state(exportLabel ?? '');
+		this.videoDimensions = videoDimensions ?? { width: 0, height: 0 };
+		this.videoStartTime = safeStartTime;
+		this.videoEndTime = safeEndTime;
+		this.videoLength = safeEndTime - safeStartTime;
+		this.verseRange = verseRange;
+		this.fps = fps ?? 0;
+		this.currentState = $state(currentState);
+		this.percentageProgress = $state(percentageProgress);
+		this.currentTreatedTime = $state(currentTreatedTime);
+		this.errorLog = $state(errorLog);
+		this.date = $state(new Date().toISOString());
+	}
+
+	isOnGoing() {
+		return (
+			this.currentState === ExportState.WaitingForRecord ||
+			this.currentState === ExportState.Recording ||
+			this.currentState === ExportState.AddingAudio ||
+			this.currentState === ExportState.CreatingVideo ||
+			this.currentState === ExportState.CapturingFrames ||
+			this.currentState === ExportState.Initializing
+		);
+	}
+
+	async cancelExport() {
+		if (
+			this.currentState === ExportState.Initializing ||
+			this.currentState === ExportState.CreatingVideo
+		) {
+			console.log('Canceling export', this.exportId);
+			// Envoie à rust de tuer le processus ffmpeg pour cette exportation
+			await invokeBridge('cancel_export', { exportId: this.exportId.toString() });
+		}
+
+		// Ferme la fenêtre d'exportation si elle est ouverte
+		if (isTauri) {
+			const { getAllWindows } = await import('@tauri-apps/api/window');
+			(await getAllWindows()).forEach((win) => {
+				console.log(win.label, this.exportId.toString());
+				if (win.label === this.exportId.toString()) {
+					win.close();
+					// La fenêtre d'exportation va supprimer le dossier temporaire des images à sa fermeture
+				}
+			});
+		}
+
+		// Set state to canceled
+		this.currentState = ExportState.Canceled;
+	}
+}
