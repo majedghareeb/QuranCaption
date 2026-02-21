@@ -896,12 +896,12 @@ const server = createServer(async (req, res) => {
 			ffmpegArgs.push(
 				'-t',
 				String(duration),
-				'-vf',
-				`fps=${fps}`,
 				'-c:v',
 				'libx264',
 				'-pix_fmt',
 				'yuv420p',
+				'-fps_mode',
+				'cfr',
 				'-r',
 				String(fps)
 			);
@@ -952,7 +952,7 @@ const server = createServer(async (req, res) => {
 
 					child.stderr.on('data', updateProgressFromChunk);
 					child.on('error', (err) => reject(err));
-					child.on('close', (code) => {
+					child.on('close', (code, signal) => {
 						activeExports.delete(exportId);
 						if (code === 0) {
 							exportStatuses.set(exportId, {
@@ -972,10 +972,17 @@ const server = createServer(async (req, res) => {
 							progress: 100,
 							currentTime: 0,
 							totalTime: Math.round(duration * 1000),
-							errorLog: stderr || `ffmpeg exited with code ${code}`,
+							errorLog:
+								stderr ||
+								`ffmpeg exited with code ${code}${signal ? ` (signal: ${signal})` : ''}`,
 							done: true
 						});
-						reject(new Error(stderr || `ffmpeg exited with ${code}`));
+						reject(
+							new Error(
+								stderr ||
+									`ffmpeg exited with ${code}${signal ? ` (signal: ${signal})` : ''}`
+							)
+						);
 					});
 				});
 			} finally {
