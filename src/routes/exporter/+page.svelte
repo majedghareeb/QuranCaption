@@ -1535,7 +1535,19 @@
 		}
 
 		// Ferme la fenêtre d'export
-		getCurrentWebviewWindow().close();
+		if (isTauri) {
+			getCurrentWebviewWindow().close();
+		} else {
+			// Browser mode: remove hidden iframe workers, or close popup tabs if any.
+			if (window.self !== window.top) {
+				const frame = window.frameElement;
+				if (frame && frame.parentElement) {
+					frame.parentElement.removeChild(frame);
+				}
+			} else {
+				window.close();
+			}
+		}
 	}
 
 	async function takeScreenshot(

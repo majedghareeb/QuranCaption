@@ -4,6 +4,9 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: qurancaption-api
+    volumes:
+      - ./docker_data/assets:/app/assets
+      - ./docker_data/tmp:/tmp/quran_caption_exports
     restart: unless-stopped
 
   web:

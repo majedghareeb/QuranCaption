@@ -707,8 +707,20 @@ const server = createServer(async (req, res) => {
 		}
 
 		if (req.method === 'GET' && pathname === '/api/files/stream') {
-			const filePath = String(requestUrl.searchParams.get('path') || '');
-			if (!filePath || !(await fileExists(filePath))) {
+			const rawPath = String(requestUrl.searchParams.get('path') || '');
+			const normalizedPath = normalizeMediaInputPath(rawPath);
+			const candidates = [normalizedPath];
+			if (normalizedPath.startsWith('/')) {
+				candidates.push(normalizedPath.slice(1));
+			}
+			if (normalizedPath.startsWith('assets/')) {
+				candidates.push(`/tmp/quran_caption_exports/${normalizedPath}`);
+			}
+			if (normalizedPath.startsWith('/assets/')) {
+				candidates.push(`/tmp/quran_caption_exports${normalizedPath}`);
+			}
+			const filePath = await resolveFirstExistingInputPath(candidates);
+			if (!filePath) {
 				res.writeHead(404);
 				res.end('File not found');
 				return;

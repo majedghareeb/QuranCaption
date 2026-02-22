@@ -9,6 +9,66 @@ import ExportFileService from '$lib/services/ExportFileService';
 import { isTauri, isWeb } from '$lib/platform/runtime';
 
 export default class Exporter {
+	private static createWebExportWorker(exportId: string) {
+		const workerId = `qc-export-worker-${exportId}`;
+		const existingWorker = document.getElementById(workerId);
+		if (existingWorker) {
+			existingWorker.remove();
+		}
+
+		const workerFrame = document.createElement('iframe');
+		workerFrame.id = workerId;
+		workerFrame.src = '/exporter?' + new URLSearchParams({ id: exportId });
+		workerFrame.title = `export-worker-${exportId}`;
+		workerFrame.tabIndex = -1;
+		workerFrame.setAttribute('aria-hidden', 'true');
+		workerFrame.style.position = 'fixed';
+		workerFrame.style.width = '1px';
+		workerFrame.style.height = '1px';
+		workerFrame.style.opacity = '0';
+		workerFrame.style.pointerEvents = 'none';
+		workerFrame.style.left = '-10000px';
+		workerFrame.style.top = '-10000px';
+		workerFrame.style.border = '0';
+		document.body.appendChild(workerFrame);
+
+		let timeoutId: number | null = null;
+		let channel: BroadcastChannel | null = null;
+
+		const cleanup = () => {
+			if (timeoutId !== null) {
+				clearTimeout(timeoutId);
+				timeoutId = null;
+			}
+			if (channel) {
+				channel.close();
+				channel = null;
+			}
+			const element = document.getElementById(workerId);
+			if (element) {
+				element.remove();
+			}
+		};
+
+		try {
+			channel = new BroadcastChannel('export-progress-channel');
+			channel.onmessage = (event) => {
+				if (!event?.data || event.data.type !== 'export-progress-main') return;
+				const payload = event.data.payload as { exportId?: number; currentState?: string };
+				if (Number(payload?.exportId) !== Number(exportId)) return;
+				const state = String(payload?.currentState || '');
+				if (state === 'Exported' || state === 'Error' || state === 'Canceled') {
+					cleanup();
+				}
+			};
+		} catch (error) {
+			console.warn('Unable to create export progress channel for worker cleanup:', error);
+		}
+
+		// Safety net: avoid stale worker frames in case progress channel events are missed.
+		timeoutId = window.setTimeout(cleanup, 6 * 60 * 60 * 1000);
+	}
+
 	/**
 	 * Exporte le projet sous forme de sous-titres
 	 */
@@ -206,9 +266,8 @@ export default class Exporter {
 		ExportService.setupListener();
 
 		if (isWeb) {
-			// On the web, we can't spawn a borderless hidden window like Tauri.
-			// Instead, we open a new tab to initiate the headless render sequence locally
-			window.open('/exporter?' + new URLSearchParams({ id: exportId }), '_blank');
+			// Launch a hidden iframe worker instead of opening a visible export tab.
+			this.createWebExportWorker(exportId);
 			return;
 		}
 
