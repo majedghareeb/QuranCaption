@@ -128,6 +128,10 @@
 		subtitleEvents: NativeRenderSubtitleEvent[];
 	};
 
+	type ExportEncodingProfile = {
+		speed: 'fast' | 'balanced' | 'quality';
+	};
+
 	function hasAnimatedVideoBackgroundInRange(rangeStart: number, rangeEnd: number): boolean {
 		return (globalState.getVideoTrack?.clips || []).some((clip: any) => {
 			const startTime = Number(clip?.startTime);
@@ -142,6 +146,14 @@
 	function getCaptureStepMs(): number {
 		const fps = Math.max(1, Number(exportData?.fps || 30));
 		return Math.max(1, Math.round(1000 / fps));
+	}
+
+	function getWebExportEncodingProfile(): ExportEncodingProfile {
+		const selected = String(globalState.getExportState.renderSpeed || 'balanced').toLowerCase();
+		if (selected === 'fast' || selected === 'quality') {
+			return { speed: selected };
+		}
+		return { speed: 'balanced' };
 	}
 
 	let webCaptureCanvas: HTMLCanvasElement | null = null;
@@ -978,7 +990,8 @@
 				audios: audios,
 				videos: videos,
 				chunkIndex: chunkIndex,
-				blur: globalState.getStyle('global', 'overlay-blur')!.value as number
+				blur: globalState.getStyle('global', 'overlay-blur')!.value as number,
+				encodingProfile: !isTauri ? getWebExportEncodingProfile() : undefined
 			});
 
 			console.log(`✅ Chunk ${chunkIndex} video generated successfully`);
@@ -1078,7 +1091,8 @@
 				startTime: exportStart,
 				duration: Math.round(totalDuration),
 				audios: audios,
-				renderPlan
+				renderPlan,
+				encodingProfile: !isTauri ? getWebExportEncodingProfile() : undefined
 			});
 			stopPolling?.();
 
@@ -1457,27 +1471,28 @@
 			}
 
 			stopPolling = !isTauri ? startWebExportProgressPolling(duration, 0) : null;
-		const exportResult = await invokeBridge<string>('export_video', {
-			exportId: exportId,
-			imgsFolder,
-			finalFilePath: exportData!.finalFilePath,
-			fps: exportData!.fps,
-			fadeDuration: fadeDuration,
-			startTime: exportStart,
-			duration: Math.round(duration),
-			audios: audios,
-			videos: videos,
-			blur: globalState.getStyle('global', 'overlay-blur')!.value as number
-		});
-		stopPolling?.();
+			const exportResult = await invokeBridge<string>('export_video', {
+				exportId: exportId,
+				imgsFolder,
+				finalFilePath: exportData!.finalFilePath,
+				fps: exportData!.fps,
+				fadeDuration: fadeDuration,
+				startTime: exportStart,
+				duration: Math.round(duration),
+				audios: audios,
+				videos: videos,
+				blur: globalState.getStyle('global', 'overlay-blur')!.value as number,
+				encodingProfile: !isTauri ? getWebExportEncodingProfile() : undefined
+			});
+			stopPolling?.();
 
-		// Store the server-side file path so the web download trigger can use it
-		if (!isTauri && exportResult) {
-			finalExportedFilePath = exportResult;
-		} else if (!isTauri) {
-			// Fallback: derive the path from exportData
-			finalExportedFilePath = exportData!.finalFilePath;
-		}
+			// Store the server-side file path so the web download trigger can use it
+			if (!isTauri && exportResult) {
+				finalExportedFilePath = exportResult;
+			} else if (!isTauri) {
+				// Fallback: derive the path from exportData
+				finalExportedFilePath = exportData!.finalFilePath;
+			}
 
 			if (!isTauri) {
 				emitProgress({

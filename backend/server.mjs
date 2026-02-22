@@ -24,6 +24,66 @@ const WAVEFORM_POINTS = 1200;
 const activeExports = new Map();
 const exportStatuses = new Map();
 
+function normalizeEncodingProfile(rawProfile) {
+	const profile = rawProfile && typeof rawProfile === 'object' ? rawProfile : {};
+	const speedRaw = String(profile.speed || 'balanced').toLowerCase();
+	const speed =
+		speedRaw === 'fast' || speedRaw === 'quality' || speedRaw === 'balanced'
+			? speedRaw
+			: 'balanced';
+
+	if (speed === 'fast') {
+		return {
+			speed,
+			videoCodec: 'libx264',
+			audioCodec: 'aac',
+			preset: 'superfast',
+			crf: 27
+		};
+	}
+
+	if (speed === 'quality') {
+		return {
+			speed,
+			videoCodec: 'libx264',
+			audioCodec: 'aac',
+			preset: 'medium',
+			crf: 20
+		};
+	}
+
+	return {
+		speed: 'balanced',
+		videoCodec: 'libx264',
+		audioCodec: 'aac',
+		preset: 'veryfast',
+		crf: 23
+	};
+}
+
+function appendVideoEncodingArgs(ffmpegArgs, { durationSeconds, fps, encodingProfile }) {
+	const opts = normalizeEncodingProfile(encodingProfile);
+	ffmpegArgs.push(
+		'-t',
+		String(Math.max(0.1, Number(durationSeconds || 0.1))),
+		'-c:v',
+		opts.videoCodec,
+		'-preset',
+		opts.preset,
+		'-crf',
+		String(opts.crf),
+		'-pix_fmt',
+		'yuv420p',
+		'-fps_mode',
+		'cfr',
+		'-r',
+		String(Math.max(1, Number(fps || 30))),
+		'-movflags',
+		'+faststart'
+	);
+	return opts;
+}
+
 function sendJson(res, status, payload) {
 	res.writeHead(status, { 'Content-Type': 'application/json' });
 	res.end(JSON.stringify(payload));
@@ -430,7 +490,8 @@ async function buildNativeRenderFfmpegArgs({
 	fps,
 	durationSeconds,
 	startTimeSeconds,
-	audios
+	audios,
+	encodingProfile
 }) {
 	const width = Math.max(2, Number(renderPlan?.width || 1920));
 	const height = Math.max(2, Number(renderPlan?.height || 1080));
@@ -576,23 +637,14 @@ async function buildNativeRenderFfmpegArgs({
 		);
 	}
 
-	ffmpegArgs.push(
-		'-t',
-		String(Math.max(0.1, Number(durationSeconds || 0.1))),
-		'-c:v',
-		'libx264',
-		'-pix_fmt',
-		'yuv420p',
-		'-fps_mode',
-		'cfr',
-		'-r',
-		String(Math.max(1, Number(fps || 30))),
-		'-movflags',
-		'+faststart'
-	);
+	const encodingOpts = appendVideoEncodingArgs(ffmpegArgs, {
+		durationSeconds,
+		fps,
+		encodingProfile
+	});
 
 	if (firstAudio) {
-		ffmpegArgs.push('-c:a', 'aac', '-shortest');
+		ffmpegArgs.push('-c:a', encodingOpts.audioCodec, '-shortest');
 	}
 
 	return { ffmpegArgs, cleanupFiles };
@@ -1214,6 +1266,10 @@ const server = createServer(async (req, res) => {
 			const duration = Math.max(0.1, Number(body.duration || 1) / 1000);
 			const startTime = Math.max(0, Number(body.startTime || 0) / 1000);
 			const audios = Array.isArray(body.audios) ? body.audios.map((a) => String(a)) : [];
+			const encodingProfile =
+				body.encodingProfile && typeof body.encodingProfile === 'object'
+					? body.encodingProfile
+					: null;
 			const renderPlan =
 				body.renderPlan && typeof body.renderPlan === 'object' ? body.renderPlan : null;
 			const useNativeRender = renderPlan?.engine === 'ffmpeg_native_v1';
@@ -1233,7 +1289,8 @@ const server = createServer(async (req, res) => {
 					fps,
 					durationSeconds: duration,
 					startTimeSeconds: startTime,
-					audios
+					audios,
+					encodingProfile
 				});
 				ffmpegArgs = nativeConfig.ffmpegArgs;
 				cleanupFiles.push(...nativeConfig.cleanupFiles);
@@ -1247,21 +1304,14 @@ const server = createServer(async (req, res) => {
 					ffmpegArgs.push('-ss', String(startTime), '-t', String(duration), '-i', firstAudio);
 				}
 
-				ffmpegArgs.push(
-					'-t',
-					String(duration),
-					'-c:v',
-					'libx264',
-					'-pix_fmt',
-					'yuv420p',
-					'-fps_mode',
-					'cfr',
-					'-r',
-					String(fps)
-				);
+				const encodingOpts = appendVideoEncodingArgs(ffmpegArgs, {
+					durationSeconds: duration,
+					fps,
+					encodingProfile
+				});
 
 				if (firstAudio) {
-					ffmpegArgs.push('-c:a', 'aac', '-shortest');
+					ffmpegArgs.push('-c:a', encodingOpts.audioCodec, '-shortest');
 				}
 			}
 

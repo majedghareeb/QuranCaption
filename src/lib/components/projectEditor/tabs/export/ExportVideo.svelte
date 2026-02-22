@@ -105,7 +105,7 @@
 	<div class="mb-6">
 		<h4 class="text-base font-medium text-secondary mb-3">Performance Settings</h4>
 		<div class="bg-accent rounded-lg p-4 border border-color">
-			<div class="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
+			<div class="grid grid-cols-1 md:grid-cols-3 gap-3 md:gap-4">
 				<p class="text-thirdly text-sm leading-snug">
 					Set the <b>frames per second</b> for the exported video (lower values export faster but are
 					less fluid).
@@ -113,6 +113,10 @@
 				<p class="text-thirdly text-sm leading-snug">
 					<b>Chunk size</b> for video processing (lower values use less memory). Range: 1-200 (1=30s,
 					50=2min30, 200=10min)
+				</p>
+				<p class="text-thirdly text-sm leading-snug">
+					<b>Render speed</b> controls encoding tradeoff. Fast exports quicker, Quality looks better,
+					Balanced is default.
 				</p>
 				<input
 					type="number"
@@ -130,6 +134,11 @@
 					class="input w-full h-10"
 					bind:value={globalState.getExportState.chunkSize}
 				/>
+				<select class="input w-full h-10" bind:value={globalState.getExportState.renderSpeed}>
+					<option value="fast">Fast</option>
+					<option value="balanced">Balanced</option>
+					<option value="quality">Quality</option>
+				</select>
 			</div>
 		</div>
 	</div>
