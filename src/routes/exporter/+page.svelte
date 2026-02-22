@@ -21,6 +21,7 @@
 	import SubtitleClip from '$lib/components/projectEditor/timeline/track/SubtitleClip.svelte';
 	import { ClipWithTranslation, CustomTextClip, SilenceClip } from '$lib/classes/Clip.svelte';
 	import QPCFontProvider from '$lib/services/FontProvider';
+	import { AssetType } from '$lib/classes/enums';
 
 	// Indique si l'enregistrement a commencé
 	let readyToExport = $state(false);
@@ -84,6 +85,49 @@
 		captureEveryFrame?: boolean;
 	};
 
+	type NativeRenderVideoSegment = {
+		type: 'video' | 'image' | 'color';
+		path?: string;
+		timelineStartMs: number;
+		sourceStartMs: number;
+		durationMs: number;
+	};
+
+	type NativeRenderTextStyle = {
+		fontFamily: string;
+		fontSize: number;
+		textColor: string;
+		outlineColor: string;
+		outlineWidth: number;
+		shadowSize: number;
+		bold: boolean;
+		italic: boolean;
+		letterSpacing: number;
+		lineHeight: number;
+		posX: number;
+		posY: number;
+	};
+
+	type NativeRenderSubtitleEvent = {
+		target: string;
+		text: string;
+		startMs: number;
+		endMs: number;
+		fadeInMs: number;
+		fadeOutMs: number;
+		layer: number;
+	};
+
+	type NativeRenderPlan = {
+		engine: 'ffmpeg_native_v1';
+		width: number;
+		height: number;
+		durationMs: number;
+		videoSegments: NativeRenderVideoSegment[];
+		subtitleStyles: Record<string, NativeRenderTextStyle>;
+		subtitleEvents: NativeRenderSubtitleEvent[];
+	};
+
 	function hasAnimatedVideoBackgroundInRange(rangeStart: number, rangeEnd: number): boolean {
 		return (globalState.getVideoTrack?.clips || []).some((clip: any) => {
 			const startTime = Number(clip?.startTime);
@@ -108,6 +152,256 @@
 		webCaptureCanvas = null;
 		webCaptureContext = null;
 		cachedOverlayImage = null;
+	}
+
+	function clamp(value: number, min: number, max: number): number {
+		return Math.min(max, Math.max(min, value));
+	}
+
+	function getNativeTextStyle(target: string, width: number, height: number): NativeRenderTextStyle {
+		const fontFamily = String(globalState.getStyle(target as any, 'font-family')?.value || 'Noto Sans');
+		const fontSize = Number(globalState.getStyle(target as any, 'font-size')?.value || 60);
+		const textColor = String(globalState.getStyle(target as any, 'text-color')?.value || '#FFFFFF');
+		const outlineEnabled = Boolean(globalState.getStyle(target as any, 'outline-enable')?.value);
+		const outlineWidth = outlineEnabled
+			? Number(globalState.getStyle(target as any, 'text-outline')?.value || 0)
+			: 0;
+		const outlineColor = String(
+			globalState.getStyle(target as any, 'text-outline-color')?.value || '#000000'
+		);
+		const shadowEnabled = Boolean(globalState.getStyle(target as any, 'shadow-enable')?.value);
+		const shadowSize = shadowEnabled
+			? Number(globalState.getStyle(target as any, 'text-shadow')?.value || 0)
+			: 0;
+		const fontWeight = String(globalState.getStyle(target as any, 'font-weight')?.value || 'normal');
+		const italic = Boolean(globalState.getStyle(target as any, 'enable-italic')?.value);
+		const letterSpacing = Number(globalState.getStyle(target as any, 'letter-spacing')?.value || 0);
+		const lineHeight = Number(globalState.getStyle(target as any, 'line-height')?.value || 1.2);
+		const horizontal = Number(globalState.getStyle(target as any, 'horizontal-position')?.value || 0);
+		const vertical = Number(globalState.getStyle(target as any, 'vertical-position')?.value || 0);
+		const reactiveY = Number(globalState.getStyle(target as any, 'reactive-y-position')?.value || 0);
+		const posX = Math.round(width / 2 + horizontal);
+		const posY = Math.round(height / 2 + vertical + reactiveY);
+
+		return {
+			fontFamily,
+			fontSize: Math.max(8, Math.round(fontSize)),
+			textColor,
+			outlineColor,
+			outlineWidth: Math.max(0, outlineWidth),
+			shadowSize: Math.max(0, shadowSize),
+			bold: fontWeight === 'bold' || fontWeight === 'bolder',
+			italic,
+			letterSpacing,
+			lineHeight,
+			posX: clamp(posX, 0, width),
+			posY: clamp(posY, 0, height)
+		};
+	}
+
+	function getArabicTextForNativeEvent(clip: SubtitleClip | PredefinedSubtitleClip): string {
+		const baseText = clip.getText() || '';
+		const showDecorativeBrackets = Boolean(
+			globalState.getStyle('arabic', 'show-decorative-brackets')?.value
+		);
+		if (!showDecorativeBrackets || !baseText.trim()) return baseText;
+		return '\uFD3E\u2009' + baseText + '\u2009\uFD3F';
+	}
+
+	function getNativeRenderPlanUnsupportedReason(): string | null {
+		if (isTauri) return 'Native ffmpeg renderer is only used in web mode.';
+		if ((globalState.getCustomClipTrack?.clips || []).length > 0)
+			return 'Custom text/image clips are not yet supported in native ffmpeg mode.';
+		if (Boolean(globalState.getStyle('global', 'overlay-enable')?.value))
+			return 'Global overlay is not yet supported in native ffmpeg mode.';
+		if (Boolean(globalState.getStyle('global', 'show-surah-name')?.value))
+			return 'Surah name overlay is not yet supported in native ffmpeg mode.';
+		if (Boolean(globalState.getStyle('global', 'show-reciter-name')?.value))
+			return 'Reciter name overlay is not yet supported in native ffmpeg mode.';
+		if (Boolean(globalState.getStyle('global', 'show-verse-number')?.value))
+			return 'Verse number overlay is not yet supported in native ffmpeg mode.';
+
+		const arabicFont = String(globalState.getStyle('arabic', 'font-family')?.value || '');
+		if (arabicFont === 'QPC1' || arabicFont === 'QPC2') {
+			return 'QPC fonts are not yet supported in native ffmpeg mode.';
+		}
+
+		for (const clip of globalState.getSubtitleTrack.clips || []) {
+			if (
+				clip instanceof ClipWithTranslation &&
+				typeof clip.getAssociatedImagePath === 'function' &&
+				clip.getAssociatedImagePath()
+			) {
+				return 'Subtitle associated images are not yet supported in native ffmpeg mode.';
+			}
+		}
+
+		return null;
+	}
+
+	function collectNativeVideoSegments(
+		exportStart: number,
+		exportEnd: number,
+		durationMs: number
+	): NativeRenderVideoSegment[] {
+		const segments: NativeRenderVideoSegment[] = [];
+		const videoTrack = globalState.getVideoTrack;
+		const clips = (videoTrack?.clips || []) as any[];
+		const currentProject = globalState.currentProject;
+		if (!currentProject) return segments;
+
+		// Special case: single image background clip (duration 0) shown for the whole export.
+		if (clips.length === 1) {
+			const onlyClip = clips[0];
+			const onlyAsset = currentProject.content.getAssetById(onlyClip?.assetId);
+			if (onlyClip?.endTime === 0 && onlyAsset?.type === AssetType.Image) {
+				segments.push({
+					type: 'image',
+					path: String(onlyAsset.filePath),
+					timelineStartMs: 0,
+					sourceStartMs: 0,
+					durationMs
+				});
+				return segments;
+			}
+		}
+
+		for (const clip of clips) {
+			const clipStart = Number(clip?.startTime);
+			const clipEnd = Number(clip?.endTime);
+			if (!Number.isFinite(clipStart) || !Number.isFinite(clipEnd)) continue;
+
+			const overlapStart = Math.max(exportStart, clipStart);
+			const overlapEnd = Math.min(exportEnd, clipEnd);
+			const overlapDuration = overlapEnd - overlapStart;
+			if (overlapDuration <= 0) continue;
+
+			const asset = currentProject.content.getAssetById(clip?.assetId);
+			if (!asset?.filePath) continue;
+			if (asset.type !== AssetType.Video && asset.type !== AssetType.Image) continue;
+
+			segments.push({
+				type: asset.type === AssetType.Image ? 'image' : 'video',
+				path: String(asset.filePath),
+				timelineStartMs: Math.max(0, Math.round(overlapStart - exportStart)),
+				sourceStartMs: Math.max(0, Math.round(overlapStart - clipStart)),
+				durationMs: Math.max(1, Math.round(overlapDuration))
+			});
+		}
+
+		if (segments.length === 0) {
+			segments.push({
+				type: 'color',
+				timelineStartMs: 0,
+				sourceStartMs: 0,
+				durationMs
+			});
+		}
+
+		return segments.sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+	}
+
+	function buildNativeRenderPlan(
+		exportStart: number,
+		exportEnd: number,
+		totalDuration: number
+	): NativeRenderPlan | null {
+		const unsupportedReason = getNativeRenderPlanUnsupportedReason();
+		if (unsupportedReason) {
+			console.log('Native ffmpeg export disabled:', unsupportedReason);
+			return null;
+		}
+
+		if (!exportData) return null;
+		const width = Number(exportData.videoDimensions.width);
+		const height = Number(exportData.videoDimensions.height);
+		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+			return null;
+		}
+
+		const subtitleStyles: Record<string, NativeRenderTextStyle> = {};
+		const subtitleEvents: NativeRenderSubtitleEvent[] = [];
+		const fadeDuration = Math.max(
+			0,
+			Math.round(Number(globalState.getStyle('global', 'fade-duration')?.value || 0))
+		);
+
+		const ensureStyle = (target: string) => {
+			if (!subtitleStyles[target]) {
+				subtitleStyles[target] = getNativeTextStyle(target, width, height);
+			}
+		};
+
+		for (const clip of globalState.getSubtitleTrack.clips || []) {
+			const clipStart = Number((clip as any)?.startTime);
+			const clipEnd = Number((clip as any)?.endTime);
+			if (!Number.isFinite(clipStart) || !Number.isFinite(clipEnd)) continue;
+			if (clipEnd <= exportStart || clipStart >= exportEnd) continue;
+			if (clip instanceof SilenceClip) continue;
+
+			const eventStart = Math.max(exportStart, clipStart) - exportStart;
+			const eventEnd = Math.min(exportEnd, clipEnd) - exportStart;
+			if (eventEnd <= eventStart) continue;
+
+			const eventDuration = Math.max(1, Math.round(eventEnd - eventStart));
+			const fade = Math.min(fadeDuration, Math.floor(eventDuration / 2));
+
+			if (
+				Boolean(globalState.getStyle('arabic', 'show-subtitles')?.value) &&
+				(clip instanceof SubtitleClip || clip instanceof PredefinedSubtitleClip)
+			) {
+				const text = getArabicTextForNativeEvent(clip).trim();
+				if (text) {
+					ensureStyle('arabic');
+					subtitleEvents.push({
+						target: 'arabic',
+						text,
+						startMs: Math.round(eventStart),
+						endMs: Math.round(eventEnd),
+						fadeInMs: fade,
+						fadeOutMs: fade,
+						layer: 2
+					});
+				}
+			}
+
+			if (clip instanceof ClipWithTranslation) {
+				const translations = (clip as any).translations || {};
+				for (const [edition, translation] of Object.entries(translations)) {
+					if (!globalState.getVideoStyle.doesTargetStyleExist(edition)) continue;
+					if (!Boolean(globalState.getStyle(edition as any, 'show-subtitles')?.value)) continue;
+					const translationText =
+						(translation as any)?.type === 'verse' && clip instanceof SubtitleClip
+							? (translation as any).getText(edition, clip)
+							: (translation as any).getText?.();
+
+					const text = String(translationText || '').trim();
+					if (!text) continue;
+					ensureStyle(edition);
+					subtitleEvents.push({
+						target: edition,
+						text,
+						startMs: Math.round(eventStart),
+						endMs: Math.round(eventEnd),
+						fadeInMs: fade,
+						fadeOutMs: fade,
+						layer: 1
+					});
+				}
+			}
+		}
+
+		if (subtitleEvents.length === 0) return null;
+
+		return {
+			engine: 'ffmpeg_native_v1',
+			width,
+			height,
+			durationMs: Math.max(1, Math.round(totalDuration)),
+			videoSegments: collectNativeVideoSegments(exportStart, exportEnd, Math.round(totalDuration)),
+			subtitleStyles,
+			subtitleEvents
+		};
 	}
 
 	async function exportProgress(event: any) {
@@ -383,6 +677,16 @@
 		const totalDuration = exportEnd - exportStart;
 
 		console.log(`Export duration: ${totalDuration}ms (${totalDuration / 1000 / 60} minutes)`);
+
+		// Fast path: server-side ffmpeg render from timeline data (no frame-by-frame screenshots).
+		if (!isTauri) {
+			const nativeRenderPlan = buildNativeRenderPlan(exportStart, exportEnd, totalDuration);
+			if (nativeRenderPlan) {
+				console.log('Using native ffmpeg export path.');
+				await handleNativeFfmpegExport(exportStart, totalDuration, nativeRenderPlan);
+				return;
+			}
+		}
 
 		// Si la durée est supérieure à 10 minutes, on découpe en chunks
 		if (totalDuration > CHUNK_DURATION) {
@@ -747,6 +1051,58 @@
 
 	function hasBlankImg(imgWithNothingShown: { [surah: number]: number }, surah: number): boolean {
 		return imgWithNothingShown[surah] !== undefined;
+	}
+
+	async function handleNativeFfmpegExport(
+		exportStart: number,
+		totalDuration: number,
+		renderPlan: NativeRenderPlan
+	) {
+		const audios = collectTrackAssetPaths(globalState.getAudioTrack.clips);
+		let stopPolling: (() => void) | null = null;
+
+		emitProgress({
+			exportId: Number(exportId),
+			progress: 0,
+			currentState: ExportState.Initializing,
+			currentTime: 0,
+			totalTime: totalDuration
+		} as ExportProgress);
+
+		try {
+			stopPolling = startWebExportProgressPolling(totalDuration, 0);
+			const exportResult = await invokeBridge<string>('export_video', {
+				exportId: exportId,
+				finalFilePath: exportData!.finalFilePath,
+				fps: exportData!.fps,
+				startTime: exportStart,
+				duration: Math.round(totalDuration),
+				audios: audios,
+				renderPlan
+			});
+			stopPolling?.();
+
+			finalExportedFilePath = exportResult || exportData!.finalFilePath;
+
+			emitProgress({
+				exportId: Number(exportId),
+				progress: 100,
+				currentState: ExportState.Exported,
+				currentTime: totalDuration,
+				totalTime: totalDuration
+			} as ExportProgress);
+		} catch (e: any) {
+			stopPolling?.();
+			emitProgress({
+				exportId: Number(exportId),
+				progress: 100,
+				currentState: ExportState.Error,
+				errorLog: JSON.stringify(e, Object.getOwnPropertyNames(e))
+			} as ExportProgress);
+			throw e;
+		}
+
+		await finalCleanup();
 	}
 
 	async function handleNormalExport(exportStart: number, exportEnd: number, totalDuration: number) {

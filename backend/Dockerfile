@@ -2,7 +2,7 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-RUN apk add --no-cache ffmpeg yt-dlp fontconfig
+RUN apk add --no-cache ffmpeg yt-dlp fontconfig font-noto font-noto-arabic
 
 COPY package*.json ./
 RUN npm install

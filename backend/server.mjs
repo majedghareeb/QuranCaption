@@ -253,6 +253,351 @@ async function buildConcatInputFromFrames(imgsFolder, totalDurationSeconds) {
 	return concatFile;
 }
 
+function toSecondsString(ms) {
+	return (Math.max(0, Number(ms || 0)) / 1000).toFixed(3);
+}
+
+function normalizeHexColor(value, fallback = '#FFFFFF') {
+	const str = String(value || '').trim();
+	const match = /^#([0-9a-fA-F]{6})$/.exec(str);
+	return match ? `#${match[1].toUpperCase()}` : fallback;
+}
+
+function hexToAssColor(value, alpha = 0x00) {
+	const hex = normalizeHexColor(value, '#FFFFFF').replace('#', '');
+	const r = hex.slice(0, 2);
+	const g = hex.slice(2, 4);
+	const b = hex.slice(4, 6);
+	const a = Math.max(0, Math.min(255, Number(alpha || 0)))
+		.toString(16)
+		.padStart(2, '0')
+		.toUpperCase();
+	return `&H${a}${b}${g}${r}&`;
+}
+
+function toAssTimestamp(ms) {
+	const totalMs = Math.max(0, Math.round(Number(ms || 0)));
+	const hours = Math.floor(totalMs / 3600000);
+	const minutes = Math.floor((totalMs % 3600000) / 60000);
+	const seconds = Math.floor((totalMs % 60000) / 1000);
+	const centiseconds = Math.floor((totalMs % 1000) / 10);
+	return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}`;
+}
+
+function escapeAssText(text) {
+	return String(text || '')
+		.replace(/\r/g, '')
+		.replace(/\\/g, '\\\\')
+		.replace(/\n/g, '\\N')
+		.replace(/\{/g, '\\{')
+		.replace(/\}/g, '\\}');
+}
+
+function sanitizeAssStyleName(name) {
+	return String(name || 'Default')
+		.replace(/[^a-zA-Z0-9_\-]/g, '_')
+		.slice(0, 48) || 'Default';
+}
+
+function sanitizeFontName(name) {
+	return String(name || 'Noto Sans').replace(/,/g, ' ').trim() || 'Noto Sans';
+}
+
+function escapeFilterPath(value) {
+	return String(value || '')
+		.replace(/\\/g, '/')
+		.replace(/:/g, '\\:')
+		.replace(/'/g, "\\'")
+		.replace(/,/g, '\\,')
+		.replace(/\[/g, '\\[')
+		.replace(/\]/g, '\\]');
+}
+
+async function resolveInputPathOrThrow(inputPath, label = 'input') {
+	const normalized = normalizeMediaInputPath(inputPath);
+	if (!normalized) {
+		throw new Error(`Missing ${label} path`);
+	}
+
+	if (await fileExists(normalized)) {
+		return normalized;
+	}
+
+	if (normalized.startsWith('/')) {
+		const withoutLeadingSlash = normalized.slice(1);
+		if (withoutLeadingSlash && (await fileExists(withoutLeadingSlash))) {
+			return withoutLeadingSlash;
+		}
+	}
+
+	throw new Error(`${label} path does not exist: ${normalized}`);
+}
+
+async function buildAssSubtitleFileFromPlan(renderPlan, width, height, durationMs) {
+	const events = Array.isArray(renderPlan?.subtitleEvents) ? renderPlan.subtitleEvents : [];
+	if (events.length === 0) return null;
+
+	const stylesByTarget = renderPlan?.subtitleStyles && typeof renderPlan.subtitleStyles === 'object'
+		? renderPlan.subtitleStyles
+		: {};
+
+	const styleMap = new Map();
+	const styleLines = [];
+	const dialogueLines = [];
+
+	for (const event of events) {
+		const styleKey = sanitizeAssStyleName(event?.target || 'Default');
+		if (!styleMap.has(styleKey)) {
+			const sourceStyle = stylesByTarget[event?.target] || {};
+			const fontFamily = sanitizeFontName(sourceStyle.fontFamily);
+			const fontSize = Math.max(8, Number(sourceStyle.fontSize || 60));
+			const primary = hexToAssColor(sourceStyle.textColor, 0x00);
+			const outlineColor = hexToAssColor(sourceStyle.outlineColor, 0x00);
+			const outlineWidth = Math.max(0, Number(sourceStyle.outlineWidth || 0));
+			const shadow = Math.max(0, Number(sourceStyle.shadowSize || 0));
+			const bold = sourceStyle.bold ? -1 : 0;
+			const italic = sourceStyle.italic ? -1 : 0;
+			const spacing = Number(sourceStyle.letterSpacing || 0);
+
+			styleMap.set(styleKey, {
+				posX: Math.max(0, Math.min(width, Math.round(Number(sourceStyle.posX || width / 2)))),
+				posY: Math.max(0, Math.min(height, Math.round(Number(sourceStyle.posY || height / 2))))
+			});
+			styleLines.push(
+				`Style: ${styleKey},${fontFamily},${fontSize},${primary},${primary},${outlineColor},&H64000000&,${bold},${italic},0,0,100,100,${spacing},0,1,${outlineWidth},${shadow},5,10,10,10,1`
+			);
+		}
+
+		const text = escapeAssText(event?.text || '');
+		if (!text) continue;
+
+		const startMs = Math.max(0, Math.round(Number(event?.startMs || 0)));
+		const endMs = Math.min(
+			durationMs,
+			Math.max(startMs + 1, Math.round(Number(event?.endMs || startMs + 1)))
+		);
+		const eventDuration = Math.max(1, endMs - startMs);
+		const fadeIn = Math.max(
+			0,
+			Math.min(Math.round(Number(event?.fadeInMs || 0)), Math.floor(eventDuration / 2))
+		);
+		const fadeOut = Math.max(
+			0,
+			Math.min(Math.round(Number(event?.fadeOutMs || 0)), Math.floor(eventDuration / 2))
+		);
+		const stylePos = styleMap.get(styleKey) || { posX: Math.round(width / 2), posY: Math.round(height / 2) };
+		let tags = `\\an5\\pos(${stylePos.posX},${stylePos.posY})`;
+		if (fadeIn > 0 || fadeOut > 0) {
+			tags += `\\fad(${fadeIn},${fadeOut})`;
+		}
+
+		const layer = Math.max(0, Math.round(Number(event?.layer || 0)));
+		dialogueLines.push(
+			`Dialogue: ${layer},${toAssTimestamp(startMs)},${toAssTimestamp(endMs)},${styleKey},,0,0,0,,{${tags}}${text}`
+		);
+	}
+
+	if (dialogueLines.length === 0) return null;
+
+	const assContent = [
+		'[Script Info]',
+		'ScriptType: v4.00+',
+		'WrapStyle: 2',
+		'ScaledBorderAndShadow: yes',
+		`PlayResX: ${Math.round(width)}`,
+		`PlayResY: ${Math.round(height)}`,
+		'',
+		'[V4+ Styles]',
+		'Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding',
+		...styleLines,
+		'',
+		'[Events]',
+		'Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text',
+		...dialogueLines,
+		''
+	].join('\n');
+
+	const assPath = path.join(
+		os.tmpdir(),
+		`qc_export_subs_${Date.now()}_${Math.random().toString(36).slice(2)}.ass`
+	);
+	await writeFile(assPath, assContent, 'utf8');
+	return assPath;
+}
+
+async function buildNativeRenderFfmpegArgs({
+	renderPlan,
+	fps,
+	durationSeconds,
+	startTimeSeconds,
+	audios
+}) {
+	const width = Math.max(2, Number(renderPlan?.width || 1920));
+	const height = Math.max(2, Number(renderPlan?.height || 1080));
+	const durationMs = Math.max(100, Math.round(Number(renderPlan?.durationMs || durationSeconds * 1000)));
+	const rawSegments = Array.isArray(renderPlan?.videoSegments) ? renderPlan.videoSegments : [];
+
+	const sortedSegments = rawSegments
+		.map((segment) => ({
+			type: segment?.type,
+			path: segment?.path,
+			timelineStartMs: Math.max(0, Math.round(Number(segment?.timelineStartMs || 0))),
+			sourceStartMs: Math.max(0, Math.round(Number(segment?.sourceStartMs || 0))),
+			durationMs: Math.max(0, Math.round(Number(segment?.durationMs || 0)))
+		}))
+		.filter((segment) => segment.durationMs > 0)
+		.sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+
+	const normalizedSegments = [];
+	let cursor = 0;
+
+	for (const segment of sortedSegments) {
+		const segStart = Math.max(0, Math.min(durationMs, segment.timelineStartMs));
+		const segEnd = Math.max(segStart, Math.min(durationMs, segStart + segment.durationMs));
+		if (segEnd <= segStart) continue;
+
+		if (segStart > cursor) {
+			normalizedSegments.push({
+				type: 'color',
+				durationMs: segStart - cursor,
+				sourceStartMs: 0
+			});
+			cursor = segStart;
+		}
+
+		if (segEnd <= cursor) continue;
+		const trimMs = Math.max(0, cursor - segStart);
+		normalizedSegments.push({
+			type: segment.type,
+			path: segment.path,
+			sourceStartMs: segment.sourceStartMs + trimMs,
+			durationMs: segEnd - cursor
+		});
+		cursor = segEnd;
+		if (cursor >= durationMs) break;
+	}
+
+	if (cursor < durationMs) {
+		normalizedSegments.push({
+			type: 'color',
+			durationMs: durationMs - cursor,
+			sourceStartMs: 0
+		});
+	}
+
+	if (normalizedSegments.length === 0) {
+		normalizedSegments.push({
+			type: 'color',
+			durationMs,
+			sourceStartMs: 0
+		});
+	}
+
+	const ffmpegArgs = ['-y', '-stats'];
+	const filterParts = [];
+	const inputLabels = [];
+	let inputIndex = 0;
+
+	for (let i = 0; i < normalizedSegments.length; i++) {
+		const segment = normalizedSegments[i];
+		const label = `v${i}`;
+		inputLabels.push(`[${label}]`);
+
+		if (segment.type === 'color') {
+			ffmpegArgs.push(
+				'-f',
+				'lavfi',
+				'-t',
+				toSecondsString(segment.durationMs),
+				'-i',
+				`color=c=black:s=${Math.round(width)}x${Math.round(height)}:r=${Math.round(fps)}`
+			);
+			filterParts.push(`[${inputIndex}:v]format=yuv420p,setpts=PTS-STARTPTS[${label}]`);
+			inputIndex++;
+			continue;
+		}
+
+		const sourcePath = await resolveInputPathOrThrow(segment.path, `${segment.type} segment`);
+		if (segment.type === 'image') {
+			ffmpegArgs.push(
+				'-loop',
+				'1',
+				'-t',
+				toSecondsString(segment.durationMs),
+				'-i',
+				sourcePath
+			);
+		} else {
+			ffmpegArgs.push(
+				'-ss',
+				toSecondsString(segment.sourceStartMs),
+				'-t',
+				toSecondsString(segment.durationMs),
+				'-i',
+				sourcePath
+			);
+		}
+		filterParts.push(
+			`[${inputIndex}:v]scale=${Math.round(width)}:${Math.round(height)}:force_original_aspect_ratio=decrease,pad=${Math.round(width)}:${Math.round(height)}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[${label}]`
+		);
+		inputIndex++;
+	}
+
+	if (inputLabels.length === 1) {
+		filterParts.push(`${inputLabels[0]}null[vbase]`);
+	} else {
+		filterParts.push(`${inputLabels.join('')}concat=n=${inputLabels.length}:v=1:a=0[vbase]`);
+	}
+
+	const cleanupFiles = [];
+	const assFilePath = await buildAssSubtitleFileFromPlan(renderPlan, width, height, durationMs);
+	if (assFilePath) {
+		cleanupFiles.push(assFilePath);
+		filterParts.push(
+			`[vbase]subtitles='${escapeFilterPath(assFilePath)}':fontsdir='/usr/share/fonts'[vout]`
+		);
+	} else {
+		filterParts.push('[vbase]null[vout]');
+	}
+
+	ffmpegArgs.push('-filter_complex', filterParts.join(';'), '-map', '[vout]');
+
+	const firstAudio = await resolveFirstExistingInputPath(audios);
+	if (firstAudio) {
+		ffmpegArgs.push(
+			'-ss',
+			String(Math.max(0, Number(startTimeSeconds || 0))),
+			'-t',
+			String(Math.max(0.1, Number(durationSeconds || 0.1))),
+			'-i',
+			firstAudio,
+			'-map',
+			`${inputIndex}:a:0`
+		);
+	}
+
+	ffmpegArgs.push(
+		'-t',
+		String(Math.max(0.1, Number(durationSeconds || 0.1))),
+		'-c:v',
+		'libx264',
+		'-pix_fmt',
+		'yuv420p',
+		'-fps_mode',
+		'cfr',
+		'-r',
+		String(Math.max(1, Number(fps || 30))),
+		'-movflags',
+		'+faststart'
+	);
+
+	if (firstAudio) {
+		ffmpegArgs.push('-c:a', 'aac', '-shortest');
+	}
+
+	return { ffmpegArgs, cleanupFiles };
+}
+
 function createSegmentationUnavailable(message) {
 	return {
 		error:
@@ -869,45 +1214,55 @@ const server = createServer(async (req, res) => {
 			const duration = Math.max(0.1, Number(body.duration || 1) / 1000);
 			const startTime = Math.max(0, Number(body.startTime || 0) / 1000);
 			const audios = Array.isArray(body.audios) ? body.audios.map((a) => String(a)) : [];
+			const renderPlan =
+				body.renderPlan && typeof body.renderPlan === 'object' ? body.renderPlan : null;
+			const useNativeRender = renderPlan?.engine === 'ffmpeg_native_v1';
 
-			if (!exportId || !imgsFolder || !finalFilePath) {
+			if (!exportId || !finalFilePath || (!useNativeRender && !imgsFolder)) {
 				sendJson(res, 400, { error: 'INVALID_EXPORT_PAYLOAD' });
 				return;
 			}
 
 			await ensureParentDir(finalFilePath);
-			const concatInputFile = await buildConcatInputFromFrames(imgsFolder, duration);
-			const firstAudio = await resolveFirstExistingInputPath(audios);
-			const ffmpegArgs = [
-				'-y',
-				'-stats',
-				'-f',
-				'concat',
-				'-safe',
-				'0',
-				'-i',
-				concatInputFile
-			];
+			let ffmpegArgs = [];
+			const cleanupFiles = [];
 
-			if (firstAudio) {
-				ffmpegArgs.push('-ss', String(startTime), '-t', String(duration), '-i', firstAudio);
-			}
+			if (useNativeRender) {
+				const nativeConfig = await buildNativeRenderFfmpegArgs({
+					renderPlan,
+					fps,
+					durationSeconds: duration,
+					startTimeSeconds: startTime,
+					audios
+				});
+				ffmpegArgs = nativeConfig.ffmpegArgs;
+				cleanupFiles.push(...nativeConfig.cleanupFiles);
+			} else {
+				const concatInputFile = await buildConcatInputFromFrames(imgsFolder, duration);
+				cleanupFiles.push(concatInputFile);
+				const firstAudio = await resolveFirstExistingInputPath(audios);
+				ffmpegArgs = ['-y', '-stats', '-f', 'concat', '-safe', '0', '-i', concatInputFile];
 
-			ffmpegArgs.push(
-				'-t',
-				String(duration),
-				'-c:v',
-				'libx264',
-				'-pix_fmt',
-				'yuv420p',
-				'-fps_mode',
-				'cfr',
-				'-r',
-				String(fps)
-			);
+				if (firstAudio) {
+					ffmpegArgs.push('-ss', String(startTime), '-t', String(duration), '-i', firstAudio);
+				}
 
-			if (firstAudio) {
-				ffmpegArgs.push('-c:a', 'aac', '-shortest');
+				ffmpegArgs.push(
+					'-t',
+					String(duration),
+					'-c:v',
+					'libx264',
+					'-pix_fmt',
+					'yuv420p',
+					'-fps_mode',
+					'cfr',
+					'-r',
+					String(fps)
+				);
+
+				if (firstAudio) {
+					ffmpegArgs.push('-c:a', 'aac', '-shortest');
+				}
 			}
 
 			ffmpegArgs.push(finalFilePath);
@@ -986,7 +1341,9 @@ const server = createServer(async (req, res) => {
 					});
 				});
 			} finally {
-				await unlink(concatInputFile).catch(() => {});
+				for (const filePath of cleanupFiles) {
+					await unlink(filePath).catch(() => {});
+				}
 			}
 
 			sendJson(res, 200, finalFilePath);
