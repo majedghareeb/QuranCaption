@@ -20,6 +20,7 @@
 	import DomToImage from 'dom-to-image';
 	import SubtitleClip from '$lib/components/projectEditor/timeline/track/SubtitleClip.svelte';
 	import { ClipWithTranslation, CustomTextClip, SilenceClip } from '$lib/classes/Clip.svelte';
+	import QPCFontProvider from '$lib/services/FontProvider';
 
 	// Indique si l'enregistrement a commencé
 	let readyToExport = $state(false);
@@ -272,6 +273,7 @@
 
 			// Récupère le projet correspondant à cette ID (dans le dossier export, paramètre inExportFolder: true)
 			globalState.currentProject = await ExportService.loadProject(Number(id));
+			await QPCFontProvider.loadQPC2Data();
 
 			// Créer le dossier d'export s'il n'existe pas
 			if (isTauri) {
@@ -1052,43 +1054,14 @@
 	}
 
 	async function takeScreenshot(fileName: string, subfolder: string | null = null) {
-		// Web: capture full preview (background media + overlays).
-		// Tauri: keep previous overlay-only behavior.
-		const node = (isTauri
-			? document.getElementById('overlay')
-			: document.getElementById('preview')) as HTMLElement | null;
-		if (!node) {
-			throw new Error('Export capture node not found');
-		}
-
-		// Qualité de l'image
-		let scale = 1.0;
-
-		// En sachant que node.clientWidth = 1920 et node.clientHeight = 1080,
-		// je veux pouvoir avoir la dimension trouvée dans les paramètres d'export
 		const targetWidth = exportData!.videoDimensions.width;
 		const targetHeight = exportData!.videoDimensions.height;
 
-		// Calcul du scale
-		const scaleX = targetWidth / node.clientWidth;
-		const scaleY = targetHeight / node.clientHeight;
-		scale = Math.min(scaleX, scaleY);
-
 		// Utilisation de DomToImage pour transformer la div en image
 		try {
-			const dataUrl = await DomToImage.toPng(node, {
-				width: node.clientWidth * scale,
-				height: node.clientHeight * scale,
-				style: {
-					// Set de la qualité
-					transform: 'scale(' + scale + ')',
-					transformOrigin: 'top left'
-				},
-				quality: 1
-			});
-
-			// Si on est en mode portrait, on crop pour avoir un ratio 9:16
-			let finalDataUrl = dataUrl;
+			const finalDataUrl = isTauri
+				? await captureOverlayToPng(targetWidth, targetHeight)
+				: await captureWebFrameToPng(targetWidth, targetHeight);
 
 			// Déterminer le chemin du fichier
 			const pathComponents = [ExportService.exportFolder, exportId];
@@ -1116,6 +1089,66 @@
 			console.error('Error while taking screenshot: ', error);
 			toast.error('Error while taking screenshot: ' + error.message);
 		}
+	}
+
+	function loadImageFromSrc(src: string): Promise<HTMLImageElement> {
+		return new Promise((resolve, reject) => {
+			const image = new Image();
+			image.onload = () => resolve(image);
+			image.onerror = () => reject(new Error('Could not load image while composing export frame'));
+			image.src = src;
+		});
+	}
+
+	async function captureOverlayToPng(targetWidth: number, targetHeight: number): Promise<string> {
+		const overlayNode = document.getElementById('overlay') as HTMLElement | null;
+		if (!overlayNode) throw new Error('Export overlay node not found');
+
+		const scaleX = targetWidth / overlayNode.clientWidth;
+		const scaleY = targetHeight / overlayNode.clientHeight;
+		const scale = Math.min(scaleX, scaleY);
+
+		return await DomToImage.toPng(overlayNode, {
+			width: overlayNode.clientWidth * scale,
+			height: overlayNode.clientHeight * scale,
+			style: {
+				transform: 'scale(' + scale + ')',
+				transformOrigin: 'top left'
+			},
+			quality: 1
+		});
+	}
+
+	async function captureWebFrameToPng(targetWidth: number, targetHeight: number): Promise<string> {
+		const previewNode = document.getElementById('preview') as HTMLElement | null;
+		const overlayNode = document.getElementById('overlay') as HTMLElement | null;
+		if (!previewNode || !overlayNode) {
+			throw new Error('Export preview/overlay node not found');
+		}
+
+		const overlayDataUrl = await captureOverlayToPng(targetWidth, targetHeight);
+		const canvas = document.createElement('canvas');
+		canvas.width = targetWidth;
+		canvas.height = targetHeight;
+		const context = canvas.getContext('2d');
+		if (!context) throw new Error('Could not create export canvas context');
+
+		// Draw background from current media frame (video preferred, then image), then draw overlay on top.
+		context.fillStyle = 'black';
+		context.fillRect(0, 0, targetWidth, targetHeight);
+
+		const previewVideo = previewNode.querySelector('video') as HTMLVideoElement | null;
+		const previewImage = previewNode.querySelector('img') as HTMLImageElement | null;
+		if (previewVideo && previewVideo.videoWidth > 0 && previewVideo.videoHeight > 0) {
+			context.drawImage(previewVideo, 0, 0, targetWidth, targetHeight);
+		} else if (previewImage && previewImage.complete && previewImage.naturalWidth > 0) {
+			context.drawImage(previewImage, 0, 0, targetWidth, targetHeight);
+		}
+
+		const overlayImage = await loadImageFromSrc(overlayDataUrl);
+		context.drawImage(overlayImage, 0, 0, targetWidth, targetHeight);
+
+		return canvas.toDataURL('image/png');
 	}
 
 	/**
@@ -1293,15 +1326,45 @@
 		const startTime = Date.now();
 		const timeout = 1000; // 1000ms maximum timeout to avoid infinite hang
 
-		do {
-			if (Date.now() - startTime > timeout) {
-				console.warn(`Timeout waiting for subtitles-container at ${timing}ms, proceeding anyway.`);
-				break;
+			do {
+				if (Date.now() - startTime > timeout) {
+					console.warn(`Timeout waiting for subtitles-container at ${timing}ms, proceeding anyway.`);
+					break;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			} while (subtitlesContainer.style.opacity !== '1');
+
+			if (!isTauri) {
+				await waitForVideoFrameAtTiming(timing);
 			}
-			await new Promise((resolve) => setTimeout(resolve, 10));
-		} while (subtitlesContainer.style.opacity !== '1');
-	}
-</script>
+		}
+
+		async function waitForVideoFrameAtTiming(timing: number) {
+			const previewVideo = document.querySelector('#preview video') as HTMLVideoElement | null;
+			if (!previewVideo) return;
+
+			const currentVideoClip = globalState.getVideoTrack.getCurrentClip();
+			if (!currentVideoClip) return;
+
+			const expectedVideoTime = Math.max(0, (timing - currentVideoClip.startTime) / 1000);
+			const timeout = 1200;
+			const start = Date.now();
+
+			do {
+				const delta = Math.abs((previewVideo.currentTime || 0) - expectedVideoTime);
+				if (!previewVideo.seeking && previewVideo.readyState >= 2 && delta < 0.2) {
+					await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+					return;
+				}
+
+				if (Date.now() - start > timeout) {
+					console.warn(`Timeout waiting for video frame at ${timing}ms, proceeding anyway.`);
+					return;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 16));
+			} while (true);
+		}
+	</script>
 
 {#if globalState.currentProject}
 	<div class="absolute inset-0 w-screen h-screen">

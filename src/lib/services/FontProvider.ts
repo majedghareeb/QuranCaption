@@ -6,33 +6,45 @@ export class QPCFontProvider {
 	static verseMappingV2: Record<string, string> | undefined = undefined;
 	static verseMappingV1: Record<string, string> | undefined = undefined;
 	static loadedFonts: Set<string> = new Set();
+	static loadPromise: Promise<void> | null = null;
 
 	static async loadQPC2Data() {
-		if (!QPCFontProvider.qpc2Glyphs) {
-			QPCFontProvider.qpc2Glyphs = await (await fetch('/QPC2/qpc-v2.json')).json();
-		}
-		if (!QPCFontProvider.qpc1Glyphs) {
-			QPCFontProvider.qpc1Glyphs = await (await fetch('/QPC1/qpc-v1.json')).json();
+		if (!QPCFontProvider.loadPromise) {
+			QPCFontProvider.loadPromise = (async () => {
+				if (!QPCFontProvider.qpc2Glyphs) {
+					QPCFontProvider.qpc2Glyphs = await (await fetch('/QPC2/qpc-v2.json')).json();
+				}
+				if (!QPCFontProvider.qpc1Glyphs) {
+					QPCFontProvider.qpc1Glyphs = await (await fetch('/QPC1/qpc-v1.json')).json();
+				}
+
+				if (!QPCFontProvider.verseMappingV2) {
+					// verse-mapping by Primo - May Allah reward him for his work
+					QPCFontProvider.verseMappingV2 = await (await fetch('/QPC2/verse-mapping.json')).json();
+				}
+				if (!QPCFontProvider.verseMappingV1) {
+					// verse-mapping by Primo - May Allah reward him for his work
+					QPCFontProvider.verseMappingV1 = await (await fetch('/QPC1/verse-mapping.json')).json();
+				}
+
+				// Charge déjà le fichier font avec la basmala
+				QPCFontProvider.loadFontIfNotLoaded('QPC1BSML', '1');
+				QPCFontProvider.loadFontIfNotLoaded('QPC2BSML', '2');
+			})().catch((error) => {
+				QPCFontProvider.loadPromise = null;
+				throw error;
+			});
 		}
 
-		if (!QPCFontProvider.verseMappingV2) {
-			// verse-mapping by Primo - May Allah reward him for his work
-			QPCFontProvider.verseMappingV2 = await (await fetch('/QPC2/verse-mapping.json')).json();
-		}
-		if (!QPCFontProvider.verseMappingV1) {
-			// verse-mapping by Primo - May Allah reward him for his work
-			QPCFontProvider.verseMappingV1 = await (await fetch('/QPC1/verse-mapping.json')).json();
-		}
-
-		// Charge déjà le fichier font avec la basmala
-		QPCFontProvider.loadFontIfNotLoaded('QPC1BSML', '1');
-		QPCFontProvider.loadFontIfNotLoaded('QPC2BSML', '2');
+		await QPCFontProvider.loadPromise;
 	}
 
 	/**
 	 * Charge dynamiquement une police QCP si elle n'est pas déjà chargée
 	 */
 	static loadFontIfNotLoaded(fontName: string, version: '1' | '2') {
+		if (typeof document === 'undefined') return;
+
 		// Vérifie si la police est déjà chargée
 		if (this.loadedFonts.has(fontName)) {
 			return;
@@ -62,11 +74,17 @@ export class QPCFontProvider {
 	static getFontNameForVerse(surah: number, verse: number, qpcVersion: '1' | '2'): string {
 		// Get the font name for the verse
 		const verseKey = `${surah}:${verse}`;
+		const defaultFontName = qpcVersion === '1' ? 'QPC1_p0001' : 'QPC2_p0001';
+		const verseMapping = qpcVersion === '1' ? this.verseMappingV1 : this.verseMappingV2;
 
-		const fontName =
-			qpcVersion === '1'
-				? this.verseMappingV1![verseKey] || 'QPC1_p0001'
-				: this.verseMappingV2![verseKey] || 'QPC2_p0001';
+		// Data may still be loading during first render/export. Avoid crashing and use fallback font.
+		if (!verseMapping) {
+			void QPCFontProvider.loadQPC2Data();
+			QPCFontProvider.loadFontIfNotLoaded(defaultFontName, qpcVersion);
+			return defaultFontName;
+		}
+
+		const fontName = verseMapping[verseKey] || defaultFontName;
 
 		// Charge dynamiquement la police si elle n'est pas déjà chargée
 		QPCFontProvider.loadFontIfNotLoaded(fontName, qpcVersion);
@@ -82,11 +100,16 @@ export class QPCFontProvider {
 		isLastWords: boolean,
 		qpcVersion: '1' | '2' = '2'
 	): string {
+		const glyphMap = qpcVersion === '1' ? QPCFontProvider.qpc1Glyphs : QPCFontProvider.qpc2Glyphs;
+		if (!glyphMap) {
+			void QPCFontProvider.loadQPC2Data();
+			return '';
+		}
+
 		let str = '';
 		for (let i = startWord + 1; i <= endWord + 1; i++) {
 			const key = `${surah}:${verse}:${i}`;
-			const glyph =
-				qpcVersion === '1' ? QPCFontProvider.qpc1Glyphs![key] : QPCFontProvider.qpc2Glyphs![key];
+			const glyph = glyphMap[key];
 			if (glyph) {
 				str += glyph + ' ';
 			}
@@ -95,8 +118,7 @@ export class QPCFontProvider {
 		// Si on veut inclure le numéro de verset
 		if (isLastWords && globalState.getStyle('arabic', 'show-verse-number')!.value) {
 			const key = `${surah}:${verse}:${endWord + 2}`;
-			const glyph =
-				qpcVersion === '1' ? QPCFontProvider.qpc1Glyphs![key] : QPCFontProvider.qpc2Glyphs![key];
+			const glyph = glyphMap[key];
 			if (glyph) {
 				str += glyph; // Ajoute le symbole du numéro de verset
 			}
