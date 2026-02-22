@@ -116,7 +116,7 @@
 				</p>
 				<p class="text-thirdly text-sm leading-snug">
 					<b>Render speed</b> controls encoding tradeoff. Fast exports quicker, Quality looks better,
-					Balanced is default.
+					Balanced is default. <b>Fast (Hardware)</b> uses GPU encoder when available.
 				</p>
 				<input
 					type="number"
@@ -136,6 +136,7 @@
 				/>
 				<select class="input w-full h-10" bind:value={globalState.getExportState.renderSpeed}>
 					<option value="fast">Fast</option>
+					<option value="hardware_fast">Fast (Hardware)</option>
 					<option value="balanced">Balanced</option>
 					<option value="quality">Quality</option>
 				</select>

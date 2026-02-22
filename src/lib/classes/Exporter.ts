@@ -267,7 +267,7 @@ export default class Exporter {
 
 		if (isWeb) {
 			// Launch a hidden iframe worker instead of opening a visible export tab.
-			this.createWebExportWorker(exportId);
+			Exporter.createWebExportWorker(exportId);
 			return;
 		}
 

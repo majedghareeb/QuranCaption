@@ -23,55 +23,172 @@ const PORT = Number(process.env.PORT || 3000);
 const WAVEFORM_POINTS = 1200;
 const activeExports = new Map();
 const exportStatuses = new Map();
+let cachedFfmpegEncodersPromise = null;
+let cachedHardwareEncoderPromise = null;
 
 function normalizeEncodingProfile(rawProfile) {
 	const profile = rawProfile && typeof rawProfile === 'object' ? rawProfile : {};
 	const speedRaw = String(profile.speed || 'balanced').toLowerCase();
-	const speed =
-		speedRaw === 'fast' || speedRaw === 'quality' || speedRaw === 'balanced'
-			? speedRaw
-			: 'balanced';
+	const speed = speedRaw === 'fast' || speedRaw === 'quality' ? speedRaw : 'balanced';
+	const preferHardware =
+		speedRaw === 'hardware_fast' || speedRaw === 'gpu_fast' || Boolean(profile.preferHardware);
 
 	if (speed === 'fast') {
 		return {
 			speed,
-			videoCodec: 'libx264',
 			audioCodec: 'aac',
 			preset: 'superfast',
-			crf: 27
+			crf: 27,
+			preferHardware
 		};
 	}
 
 	if (speed === 'quality') {
 		return {
 			speed,
-			videoCodec: 'libx264',
 			audioCodec: 'aac',
 			preset: 'medium',
-			crf: 20
+			crf: 20,
+			preferHardware
 		};
 	}
 
 	return {
 		speed: 'balanced',
-		videoCodec: 'libx264',
 		audioCodec: 'aac',
 		preset: 'veryfast',
-		crf: 23
+		crf: 23,
+		preferHardware
 	};
 }
 
-function appendVideoEncodingArgs(ffmpegArgs, { durationSeconds, fps, encodingProfile }) {
+async function getAvailableFfmpegEncoders() {
+	if (!cachedFfmpegEncodersPromise) {
+		cachedFfmpegEncodersPromise = (async () => {
+			try {
+				const { stdout, stderr } = await runProcess('ffmpeg', ['-hide_banner', '-encoders']);
+				const encoderOutput = `${stdout || ''}\n${stderr || ''}`;
+				const encoders = new Set();
+				for (const line of encoderOutput.split('\n')) {
+					const match = line.match(/^\s*[A-Z\.]{6}\s+([^\s]+)/);
+					if (!match?.[1]) continue;
+					encoders.add(match[1].trim());
+				}
+				return encoders;
+			} catch {
+				return new Set();
+			}
+		})();
+	}
+	return cachedFfmpegEncodersPromise;
+}
+
+function hasNvidiaDevice() {
+	const env = String(process.env.NVIDIA_VISIBLE_DEVICES || '').toLowerCase().trim();
+	if (env && env !== 'none' && env !== 'void') {
+		return true;
+	}
+	return fs.existsSync('/dev/nvidiactl') || fs.existsSync('/dev/nvidia0');
+}
+
+function hasDriDevice() {
+	return fs.existsSync('/dev/dri/renderD128') || fs.existsSync('/dev/dri/card0');
+}
+
+async function canEncodeWithHardware(encoderName) {
+	const args = [
+		'-hide_banner',
+		'-loglevel',
+		'error',
+		'-f',
+		'lavfi',
+		'-i',
+		'color=c=black:s=16x16:r=1',
+		'-frames:v',
+		'1',
+		'-an',
+		'-c:v',
+		encoderName
+	];
+	if (encoderName === 'h264_nvenc') {
+		args.push('-preset', 'p4', '-cq', '30', '-b:v', '0');
+	} else if (encoderName === 'h264_qsv') {
+		args.push('-preset', 'faster', '-global_quality', '30');
+	} else if (encoderName === 'h264_videotoolbox') {
+		args.push('-b:v', '1000k', '-allow_sw', '1', '-realtime', '0');
+	}
+	args.push('-f', 'null', '-');
+
+	try {
+		await runProcess('ffmpeg', args);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function getWorkingHardwareEncoder() {
+	if (!cachedHardwareEncoderPromise) {
+		cachedHardwareEncoderPromise = (async () => {
+			const encoders = await getAvailableFfmpegEncoders();
+			const candidates = [];
+			if (encoders.has('h264_nvenc') && hasNvidiaDevice()) {
+				candidates.push('h264_nvenc');
+			}
+			if (encoders.has('h264_qsv') && hasDriDevice()) {
+				candidates.push('h264_qsv');
+			}
+			if (process.platform === 'darwin' && encoders.has('h264_videotoolbox')) {
+				candidates.push('h264_videotoolbox');
+			}
+
+			for (const candidate of candidates) {
+				if (await canEncodeWithHardware(candidate)) {
+					return candidate;
+				}
+			}
+			return null;
+		})();
+	}
+	return cachedHardwareEncoderPromise;
+}
+
+async function appendVideoEncodingArgs(ffmpegArgs, { durationSeconds, fps, encodingProfile }) {
 	const opts = normalizeEncodingProfile(encodingProfile);
+	const hardwareEncoder = opts.preferHardware ? await getWorkingHardwareEncoder() : null;
+
 	ffmpegArgs.push(
 		'-t',
-		String(Math.max(0.1, Number(durationSeconds || 0.1))),
-		'-c:v',
-		opts.videoCodec,
-		'-preset',
-		opts.preset,
-		'-crf',
-		String(opts.crf),
+		String(Math.max(0.1, Number(durationSeconds || 0.1)))
+	);
+
+	if (hardwareEncoder === 'h264_nvenc') {
+		ffmpegArgs.push('-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', String(opts.crf), '-b:v', '0');
+	} else if (hardwareEncoder === 'h264_qsv') {
+		ffmpegArgs.push(
+			'-c:v',
+			'h264_qsv',
+			'-preset',
+			opts.speed === 'quality' ? 'medium' : 'faster',
+			'-global_quality',
+			String(opts.crf)
+		);
+	} else if (hardwareEncoder === 'h264_videotoolbox') {
+		ffmpegArgs.push(
+			'-c:v',
+			'h264_videotoolbox',
+			'-b:v',
+			opts.speed === 'quality' ? '8000k' : '6000k',
+			'-allow_sw',
+			'1',
+			'-realtime',
+			'0'
+		);
+	} else {
+		ffmpegArgs.push('-c:v', 'libx264', '-preset', opts.preset, '-crf', String(opts.crf));
+	}
+
+	ffmpegArgs.push(
 		'-pix_fmt',
 		'yuv420p',
 		'-fps_mode',
@@ -81,6 +198,7 @@ function appendVideoEncodingArgs(ffmpegArgs, { durationSeconds, fps, encodingPro
 		'-movflags',
 		'+faststart'
 	);
+
 	return opts;
 }
 
@@ -637,7 +755,7 @@ async function buildNativeRenderFfmpegArgs({
 		);
 	}
 
-	const encodingOpts = appendVideoEncodingArgs(ffmpegArgs, {
+	const encodingOpts = await appendVideoEncodingArgs(ffmpegArgs, {
 		durationSeconds,
 		fps,
 		encodingProfile
@@ -1316,7 +1434,7 @@ const server = createServer(async (req, res) => {
 					ffmpegArgs.push('-ss', String(startTime), '-t', String(duration), '-i', firstAudio);
 				}
 
-				const encodingOpts = appendVideoEncodingArgs(ffmpegArgs, {
+				const encodingOpts = await appendVideoEncodingArgs(ffmpegArgs, {
 					durationSeconds: duration,
 					fps,
 					encodingProfile

@@ -259,7 +259,7 @@ export class ExportState extends SerializableBase {
 	videoStartTime: number = $state(0);
 	videoEndTime: number = $state(0);
 	fps: number = $state(30);
-	renderSpeed: 'fast' | 'balanced' | 'quality' = $state('balanced');
+	renderSpeed: 'fast' | 'balanced' | 'quality' | 'hardware_fast' = $state('balanced');
 	chunkSize: number = $state(50);
 	customFileName: string = $state('');
 }

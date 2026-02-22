@@ -3,8 +3,6 @@
 	import { globalState } from '$lib/runes/main.svelte';
 	import { slide } from 'svelte/transition';
 	import ShortcutsManager from './ShortcutsManager.svelte';
-	import { onMount } from 'svelte';
-	import About from './About.svelte';
 	import ThemeButton from './ThemeButton.svelte';
 	import type { ThemeConfig } from './ThemeButton.svelte';
 
@@ -129,7 +127,7 @@
 		<!-- Sidebar -->
 		<div class="bg-primary border-r border-color p-3 overflow-auto">
 			<div class="flex flex-col gap-2">
-				{#each [{ name: 'Shortcuts', tab: SettingsTab.SHORTCUTS, icon: 'keyboard' }, { name: 'Theme', tab: SettingsTab.THEME, icon: 'light_mode' }, { name: 'About', tab: SettingsTab.ABOUT, icon: 'info' }] as setting}
+				{#each [{ name: 'Shortcuts', tab: SettingsTab.SHORTCUTS, icon: 'keyboard' }, { name: 'Theme', tab: SettingsTab.THEME, icon: 'light_mode' }] as setting}
 					<button
 						class="flex items-center gap-3 text-sm px-3 py-2 rounded-lg w-full transition-colors duration-150 justify-start"
 						class:selected={globalState.uiState.settingsTab === setting.tab}
@@ -207,8 +205,6 @@
 						</div>
 					</div>
 				</div>
-			{:else if globalState.uiState.settingsTab === SettingsTab.ABOUT}
-				<About />
 			{/if}
 		</div>
 	</div>

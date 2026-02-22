@@ -1,6 +1,5 @@
 <script>
 	import Home from '$lib/components/home/Home.svelte';
-	import DonationFloatingButton from '$lib/components/misc/DonationFloatingButton.svelte';
 	import ProjectEditor from '$lib/components/projectEditor/ProjectEditor.svelte';
 	import TitleBar from '$lib/components/TitleBar.svelte';
 	import { globalState } from '$lib/runes/main.svelte';
@@ -42,6 +41,5 @@
 		{:else}
 			<ProjectEditor />
 		{/if}
-		<DonationFloatingButton />
 	</main>
 </div>

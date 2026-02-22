@@ -1,8 +1,6 @@
 <script lang="ts">
 	import { fade } from 'svelte/transition';
 	import InputWithIcon from '../misc/InputWithIcon.svelte';
-	import Footer from './Footer.svelte';
-	import Header from './Header.svelte';
 	import CreateProjectModal from './modals/CreateProjectModal.svelte';
 	import ProjectDetailCard from './ProjectDetailCard.svelte';
 	import ProjectDetailCardSkeleton from './ProjectDetailCardSkeleton.svelte';
@@ -16,13 +14,13 @@
 	import { ProjectService } from '$lib/services/ProjectService';
 	import MigrationFromV2Modal from './modals/MigrationFromV2Modal.svelte';
 	import MigrationService from '$lib/services/MigrationService';
-	import Settings from '$lib/classes/Settings.svelte';
-	import NewUpdateModal from './modals/NewUpdateModal.svelte';
 	import { VersionService } from '$lib/services/VersionService.svelte';
 	import { isTauri } from '$lib/platform/runtime';
 
 	let migrationFromV2ModalVisibility = $state(false);
 	let createNewProjectModalVisible: boolean = $state(false);
+	let visibleProjects: ProjectDetail[] = $state([]);
+	let selectedProjectIds: Set<number> = $state(new Set());
 
 	// États pour les menus de filtrage et tri
 	let filterMenuVisible = $state(false);
@@ -102,6 +100,59 @@
 		}
 	}
 
+	function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
+		if (a.size !== b.size) return false;
+		for (const value of a) {
+			if (!b.has(value)) return false;
+		}
+		return true;
+	}
+
+	function toggleProjectSelection(projectId: number, selected: boolean) {
+		const nextSelection = new Set(selectedProjectIds);
+		if (selected) {
+			nextSelection.add(projectId);
+		} else {
+			nextSelection.delete(projectId);
+		}
+		selectedProjectIds = nextSelection;
+	}
+
+	function selectAllVisibleProjects() {
+		selectedProjectIds = new Set(visibleProjects.map((project) => project.id));
+	}
+
+	function clearProjectSelection() {
+		selectedProjectIds = new Set();
+	}
+
+	function areAllVisibleProjectsSelected() {
+		return (
+			visibleProjects.length > 0 &&
+			visibleProjects.every((project) => selectedProjectIds.has(project.id))
+		);
+	}
+
+	async function deleteSelectedProjects() {
+		const idsToDelete = [...selectedProjectIds];
+		if (idsToDelete.length === 0) return;
+
+		const label = idsToDelete.length === 1 ? 'project' : 'projects';
+		if (
+			!(await ModalManager.confirmModal(
+				`Are you sure you want to delete ${idsToDelete.length} selected ${label}?`
+			))
+		) {
+			return;
+		}
+
+		for (const projectId of idsToDelete) {
+			await ProjectService.delete(projectId);
+		}
+
+		selectedProjectIds = new Set();
+	}
+
 	let promise: Promise<any> | undefined = $state(undefined);
 
 	onMount(async () => {
@@ -156,6 +207,25 @@
 		// Reapplique le filtre quand la liste des projets change
 		if (globalState.userProjectsDetails.length >= 0) {
 			applyFilterAndSort();
+		}
+	});
+
+	$effect(() => {
+		visibleProjects = globalState.uiState.filteredProjects.filter(
+			(project) =>
+				globalState.uiState.searchQuery === '' ||
+				project.matchSearchQuery(globalState.uiState.searchQuery)
+		);
+	});
+
+	$effect(() => {
+		const visibleProjectIds = new Set(visibleProjects.map((project) => project.id));
+		const nextSelection = new Set(
+			[...selectedProjectIds].filter((projectId) => visibleProjectIds.has(projectId))
+		);
+
+		if (!setsEqual(nextSelection, selectedProjectIds)) {
+			selectedProjectIds = nextSelection;
 		}
 	});
 
@@ -258,37 +328,43 @@
 					</button>
 					<SortMenu bind:isVisible={sortMenuVisible} onSort={handleSort} />
 				</div>
-
-				<!-- bouton pour changer affichage grid/list -->
-				<div class="relative">
-					<button
-						class="view-button btn text-sm p-2 btn-icon"
-						onclick={() => {
-							if (!globalState.settings) return;
-
-							globalState.settings!.persistentUiState.projectCardView =
-								globalState.settings!.persistentUiState.projectCardView === 'grid'
-									? 'list'
-									: 'grid';
-							Settings.save();
-						}}
-					>
-						<span class="material-icons-outlined">view_module</span>
-					</button>
-				</div>
 			</div>
+		</div>
+
+		<div class="mt-3 flex flex-wrap items-center gap-2">
+			<span class="text-xs text-[var(--text-secondary)]">
+				Selected:
+				<span class="font-semibold text-[var(--text-primary)]">{selectedProjectIds.size}</span>
+			</span>
+			<button
+				class="btn btn-sm text-xs px-3 py-1.5"
+				onclick={selectAllVisibleProjects}
+				disabled={visibleProjects.length === 0 || areAllVisibleProjectsSelected()}
+			>
+				Select all visible
+			</button>
+			<button
+				class="btn btn-sm text-xs px-3 py-1.5"
+				onclick={clearProjectSelection}
+				disabled={selectedProjectIds.size === 0}
+			>
+				Clear
+			</button>
+			<button
+				class="btn btn-sm text-xs px-3 py-1.5 border border-red-500/30 text-red-300 hover:bg-red-500/10"
+				onclick={deleteSelectedProjects}
+				disabled={selectedProjectIds.size === 0}
+			>
+				Delete selected
+			</button>
 		</div>
 
 		{#await promise}
 			<div class="mt-6">
-				<ProjectDetailCardSkeleton
-					isListView={(globalState.settings?.persistentUiState.projectCardView ?? 'grid') ===
-						'list'}
-					count={8}
-				/>
+				<ProjectDetailCardSkeleton isListView={true} count={8} />
 			</div>
 		{:then}
-			{#if globalState.uiState.filteredProjects.length === 0}
+			{#if visibleProjects.length === 0}
 				{#if globalState.uiState.selectedStatuses.length === 0}
 					<p class="mt-4">
 						No projects match the current filter. Adjust your status filter to see projects.
@@ -301,24 +377,21 @@
 					</p>
 				{/if}
 			{:else}
-				<div
-					placeholder="Project cards"
-					class={'mt-4  ' +
-						(globalState.settings!.persistentUiState.projectCardView === 'list'
-							? 'grid grid-cols-1 gap-3'
-							: 'grid grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6')}
-				>
-					{#each globalState.uiState.filteredProjects as project, index}
-						{#if globalState.uiState.searchQuery === '' || project.matchSearchQuery(globalState.uiState.searchQuery)}
-							<ProjectDetailCard bind:projectDetail={globalState.uiState.filteredProjects[index]} />
-						{/if}
+					<div placeholder="Project cards" class="mt-4 grid grid-cols-1 gap-2">
+						{#each visibleProjects as project}
+							<ProjectDetailCard
+								projectDetail={project}
+								isListView={true}
+								showSelection={true}
+								isSelected={selectedProjectIds.has(project.id)}
+							onSelectionChange={(selected) => toggleProjectSelection(project.id, selected)}
+						/>
 					{/each}
 				</div>
 			{/if}
 		{/await}
 	</div>
 
-	<Footer />
 </div>
 
 {#if createNewProjectModalVisible}

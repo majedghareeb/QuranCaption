@@ -3,42 +3,67 @@
 	export let count: number = 8;
 </script>
 
-<div
-	class={'mt-4 ' +
-		(isListView
-			? 'grid grid-cols-1 gap-3'
-			: 'grid grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6')}
->
-	{#each Array(count) as _, index}
-		<div
-			class="bg-secondary border border-[var(--border-color)] rounded-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.37)] flex flex-col justify-between"
-			data-index={index}
-		>
-			<div>
-				<section class="skeleton-block w-full h-40 rounded-t-lg"></section>
-				<div class="px-4 pb-4 relative mt-4 space-y-3">
-					<div class="flex justify-between items-center">
-						<div class="skeleton-block h-4 w-40 rounded"></div>
-						<div class="skeleton-block h-4 w-16 rounded"></div>
+{#if isListView}
+	<div class="mt-4 grid grid-cols-1 gap-2">
+		{#each Array(count) as _, index}
+			<div
+				class="bg-secondary border border-[var(--border-color)] rounded-lg px-3 py-3 shadow-[0_8px_20px_0_rgba(0,0,0,0.18)]"
+				data-index={index}
+			>
+				<div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+					<div class="min-w-0 flex-1 space-y-2">
+						<div class="flex items-center gap-2">
+							<div class="skeleton-block h-4 w-52 rounded"></div>
+							<div class="skeleton-block h-4 w-20 rounded"></div>
+						</div>
+						<div class="flex flex-wrap gap-2">
+							<div class="skeleton-block h-3 w-44 rounded"></div>
+							<div class="skeleton-block h-3 w-28 rounded"></div>
+							<div class="skeleton-block h-3 w-24 rounded"></div>
+							<div class="skeleton-block h-3 w-24 rounded"></div>
+						</div>
 					</div>
-					<div class="skeleton-block h-3 w-28 rounded"></div>
-					<div class="skeleton-block h-3 w-24 rounded"></div>
-					<div class="skeleton-block h-3 w-32 rounded"></div>
+					<div class="flex gap-2">
+						<div class="skeleton-block h-8 w-20 rounded"></div>
+						<div class="skeleton-block h-8 w-10 rounded"></div>
+					</div>
 				</div>
 			</div>
-			<div class="mt-auto pt-3 border-t border-[var(--border-color)] px-4 pb-4">
-				<div class="flex justify-between items-center mb-3">
-					<div class="skeleton-block h-3 w-20 rounded"></div>
-					<div class="skeleton-block h-3 w-20 rounded"></div>
+		{/each}
+	</div>
+{:else}
+	<div class="mt-4 grid grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6">
+		{#each Array(count) as _, index}
+			<div
+				class="bg-secondary border border-[var(--border-color)] rounded-xl shadow-[0_8px_32px_0_rgba(0,0,0,0.37)] flex flex-col justify-between"
+				data-index={index}
+			>
+				<div>
+					<section class="skeleton-block w-full h-40 rounded-t-lg"></section>
+					<div class="px-4 pb-4 relative mt-4 space-y-3">
+						<div class="flex justify-between items-center">
+							<div class="skeleton-block h-4 w-40 rounded"></div>
+							<div class="skeleton-block h-4 w-16 rounded"></div>
+						</div>
+						<div class="skeleton-block h-3 w-28 rounded"></div>
+						<div class="skeleton-block h-3 w-24 rounded"></div>
+						<div class="skeleton-block h-3 w-32 rounded"></div>
+					</div>
 				</div>
-				<div class="flex gap-2">
-					<div class="skeleton-block h-8 flex-grow rounded"></div>
-					<div class="skeleton-block h-8 w-10 rounded"></div>
+				<div class="mt-auto pt-3 border-t border-[var(--border-color)] px-4 pb-4">
+					<div class="flex justify-between items-center mb-3">
+						<div class="skeleton-block h-3 w-20 rounded"></div>
+						<div class="skeleton-block h-3 w-20 rounded"></div>
+					</div>
+					<div class="flex gap-2">
+						<div class="skeleton-block h-8 flex-grow rounded"></div>
+						<div class="skeleton-block h-8 w-10 rounded"></div>
+					</div>
 				</div>
 			</div>
-		</div>
-	{/each}
-</div>
+		{/each}
+	</div>
+{/if}
 
 <style>
 	.skeleton-block {

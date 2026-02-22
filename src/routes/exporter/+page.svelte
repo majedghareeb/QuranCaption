@@ -130,6 +130,7 @@
 
 	type ExportEncodingProfile = {
 		speed: 'fast' | 'balanced' | 'quality';
+		preferHardware?: boolean;
 	};
 
 	function hasAnimatedVideoBackgroundInRange(rangeStart: number, rangeEnd: number): boolean {
@@ -150,6 +151,9 @@
 
 	function getWebExportEncodingProfile(): ExportEncodingProfile {
 		const selected = String(globalState.getExportState.renderSpeed || 'balanced').toLowerCase();
+		if (selected === 'hardware_fast') {
+			return { speed: 'fast', preferHardware: true };
+		}
 		if (selected === 'fast' || selected === 'quality') {
 			return { speed: selected };
 		}

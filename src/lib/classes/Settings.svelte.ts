@@ -326,6 +326,5 @@ export default class Settings extends SerializableBase {
 
 export enum SettingsTab {
 	SHORTCUTS = 'shortcuts',
-	THEME = 'theme',
-	ABOUT = 'about'
+	THEME = 'theme'
 }

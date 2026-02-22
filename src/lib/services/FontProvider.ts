@@ -74,7 +74,7 @@ export class QPCFontProvider {
 	static getFontNameForVerse(surah: number, verse: number, qpcVersion: '1' | '2'): string {
 		// Get the font name for the verse
 		const verseKey = `${surah}:${verse}`;
-		const defaultFontName = qpcVersion === '1' ? 'QPC1_p0001' : 'QPC2_p0001';
+		const defaultFontName = qpcVersion === '1' ? 'QPC1_p001' : 'QPC2_p001';
 		const verseMapping = qpcVersion === '1' ? this.verseMappingV1 : this.verseMappingV2;
 
 		// Data may still be loading during first render/export. Avoid crashing and use fallback font.
