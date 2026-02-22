@@ -80,6 +80,7 @@
 		imgWithNothingShown: { [surah: number]: number };
 		blankImgs: { [surah: number]: number[] };
 		duplicableTimings: Map<number, number>;
+		overlayRefreshTimings?: number[];
 		captureEveryFrame?: boolean;
 	};
 
@@ -97,6 +98,16 @@
 	function getCaptureStepMs(): number {
 		const fps = Math.max(1, Number(exportData?.fps || 30));
 		return Math.max(1, Math.round(1000 / fps));
+	}
+
+	let webCaptureCanvas: HTMLCanvasElement | null = null;
+	let webCaptureContext: CanvasRenderingContext2D | null = null;
+	let cachedOverlayImage: HTMLImageElement | null = null;
+
+	function resetWebCaptureCache() {
+		webCaptureCanvas = null;
+		webCaptureContext = null;
+		cachedOverlayImage = null;
 	}
 
 	async function exportProgress(event: any) {
@@ -365,6 +376,7 @@
 
 	async function startExport() {
 		if (!exportData) return;
+		resetWebCaptureCache();
 
 		const exportStart = Math.round(exportData.videoStartTime);
 		const exportEnd = Math.round(exportData.videoEndTime);
@@ -495,6 +507,10 @@
 		// Calculer les timings pour ce chunk spécifique
 		const chunkTimings = calculateTimingsForRange(chunkStart, chunkEnd);
 		const isContinuousCapture = chunkTimings.captureEveryFrame === true;
+		const overlayRefreshTimings = (chunkTimings.overlayRefreshTimings || [])
+			.slice()
+			.sort((a, b) => a - b);
+		let overlayRefreshIndex = 0;
 
 		console.log(`Chunk ${chunkIndex}: ${chunkTimings.uniqueSorted.length} screenshots to take`);
 
@@ -515,7 +531,15 @@
 				} else {
 					await new Promise((resolve) => setTimeout(resolve, 1));
 				}
-				await takeScreenshot(`${imageIndex}`, chunkImageFolder);
+				let refreshOverlay = i === 0;
+				while (
+					overlayRefreshIndex < overlayRefreshTimings.length &&
+					overlayRefreshTimings[overlayRefreshIndex] <= timing
+				) {
+					refreshOverlay = true;
+					overlayRefreshIndex++;
+				}
+				await takeScreenshot(`${imageIndex}`, chunkImageFolder, { refreshOverlay });
 			} else {
 				// Vérifie si ce timing doit être dupliqué depuis un autre
 				const sourceTimingForDuplication = Array.from(chunkTimings.duplicableTimings.entries()).find(
@@ -743,6 +767,10 @@
 		let i = 0;
 		let base = -fadeDuration;
 		const isContinuousCapture = timings.captureEveryFrame === true;
+		const overlayRefreshTimings = (timings.overlayRefreshTimings || [])
+			.slice()
+			.sort((a, b) => a - b);
+		let overlayRefreshIndex = 0;
 
 		for (const timing of timings.uniqueSorted) {
 			const imageIndex = isContinuousCapture
@@ -757,7 +785,15 @@
 				} else {
 					await new Promise((resolve) => setTimeout(resolve, 1));
 				}
-				await takeScreenshot(`${imageIndex}`);
+				let refreshOverlay = i === 0;
+				while (
+					overlayRefreshIndex < overlayRefreshTimings.length &&
+					overlayRefreshTimings[overlayRefreshIndex] <= timing
+				) {
+					refreshOverlay = true;
+					overlayRefreshIndex++;
+				}
+				await takeScreenshot(`${imageIndex}`, null, { refreshOverlay });
 			} else {
 				// Vérifier si ce timing peut être dupliqué depuis un autre
 				const sourceTimingForDuplication = Array.from(timings.duplicableTimings.entries()).find(
@@ -876,26 +912,6 @@
 		} = {};
 		// Map pour stocker les timings qui peuvent être dupliqués
 		let duplicableTimings: Map<number, number> = new Map(); // source -> target
-
-		// If a moving video background is present, capture at regular frame intervals to keep motion smooth.
-		if (!isTauri && hasAnimatedVideoBackgroundInRange(rangeStart, rangeEnd)) {
-			const stepMs = getCaptureStepMs();
-			const denseTimings: number[] = [];
-			for (let t = rangeStart; t <= rangeEnd; t += stepMs) {
-				denseTimings.push(Math.round(t));
-			}
-			if (denseTimings[denseTimings.length - 1] !== Math.round(rangeEnd)) {
-				denseTimings.push(Math.round(rangeEnd));
-			}
-
-			return {
-				uniqueSorted: Array.from(new Set(denseTimings)).sort((a, b) => a - b),
-				imgWithNothingShown,
-				blankImgs,
-				duplicableTimings,
-				captureEveryFrame: true
-			};
-		}
 
 		function add(t: number | undefined) {
 			if (t === undefined) return;
@@ -1029,6 +1045,28 @@
 
 		console.log(imgWithNothingShown, blankImgs);
 
+		// If a moving video background is present, capture at regular frame intervals to keep motion smooth.
+		// Overlay snapshots are refreshed only on sparse timings where subtitle/custom state changes.
+		if (!isTauri && hasAnimatedVideoBackgroundInRange(rangeStart, rangeEnd)) {
+			const stepMs = getCaptureStepMs();
+			const denseTimings: number[] = [];
+			for (let t = rangeStart; t <= rangeEnd; t += stepMs) {
+				denseTimings.push(Math.round(t));
+			}
+			if (denseTimings[denseTimings.length - 1] !== Math.round(rangeEnd)) {
+				denseTimings.push(Math.round(rangeEnd));
+			}
+
+			return {
+				uniqueSorted: Array.from(new Set(denseTimings)).sort((a, b) => a - b),
+				imgWithNothingShown,
+				blankImgs,
+				duplicableTimings,
+				overlayRefreshTimings: uniqueSorted,
+				captureEveryFrame: true
+			};
+		}
+
 		return { uniqueSorted, imgWithNothingShown, blankImgs, duplicableTimings };
 	}
 
@@ -1107,6 +1145,7 @@
 	}
 
 	async function finalCleanup() {
+		resetWebCaptureCache();
 		try {
 			if (isTauri) {
 				const { remove, BaseDirectory } = await import('@tauri-apps/plugin-fs');
@@ -1128,7 +1167,11 @@
 		getCurrentWebviewWindow().close();
 	}
 
-	async function takeScreenshot(fileName: string, subfolder: string | null = null) {
+	async function takeScreenshot(
+		fileName: string,
+		subfolder: string | null = null,
+		options: { refreshOverlay?: boolean } = {}
+	) {
 		const targetWidth = exportData!.videoDimensions.width;
 		const targetHeight = exportData!.videoDimensions.height;
 
@@ -1136,7 +1179,7 @@
 		try {
 			const finalDataUrl = isTauri
 				? await captureOverlayToPng(targetWidth, targetHeight)
-				: await captureWebFrameToPng(targetWidth, targetHeight);
+				: await captureWebFrameToPng(targetWidth, targetHeight, options.refreshOverlay ?? true);
 
 			// Déterminer le chemin du fichier
 			const pathComponents = [ExportService.exportFolder, exportId];
@@ -1194,19 +1237,28 @@
 		});
 	}
 
-	async function captureWebFrameToPng(targetWidth: number, targetHeight: number): Promise<string> {
+	async function captureWebFrameToPng(
+		targetWidth: number,
+		targetHeight: number,
+		refreshOverlay: boolean = true
+	): Promise<string> {
 		const previewNode = document.getElementById('preview') as HTMLElement | null;
 		const overlayNode = document.getElementById('overlay') as HTMLElement | null;
 		if (!previewNode || !overlayNode) {
 			throw new Error('Export preview/overlay node not found');
 		}
 
-		const overlayDataUrl = await captureOverlayToPng(targetWidth, targetHeight);
-		const canvas = document.createElement('canvas');
-		canvas.width = targetWidth;
-		canvas.height = targetHeight;
-		const context = canvas.getContext('2d');
-		if (!context) throw new Error('Could not create export canvas context');
+		if (!webCaptureCanvas || !webCaptureContext) {
+			webCaptureCanvas = document.createElement('canvas');
+			webCaptureContext = webCaptureCanvas.getContext('2d');
+		}
+		if (!webCaptureContext) throw new Error('Could not create export canvas context');
+		if (webCaptureCanvas.width !== targetWidth || webCaptureCanvas.height !== targetHeight) {
+			webCaptureCanvas.width = targetWidth;
+			webCaptureCanvas.height = targetHeight;
+			cachedOverlayImage = null;
+		}
+		const context = webCaptureContext;
 
 		// Draw background from current media frame (video preferred, then image), then draw overlay on top.
 		context.fillStyle = 'black';
@@ -1220,10 +1272,15 @@
 			context.drawImage(previewImage, 0, 0, targetWidth, targetHeight);
 		}
 
-		const overlayImage = await loadImageFromSrc(overlayDataUrl);
-		context.drawImage(overlayImage, 0, 0, targetWidth, targetHeight);
+		if (refreshOverlay || !cachedOverlayImage) {
+			const overlayDataUrl = await captureOverlayToPng(targetWidth, targetHeight);
+			cachedOverlayImage = await loadImageFromSrc(overlayDataUrl);
+		}
+		if (cachedOverlayImage) {
+			context.drawImage(cachedOverlayImage, 0, 0, targetWidth, targetHeight);
+		}
 
-		return canvas.toDataURL('image/png');
+		return webCaptureCanvas.toDataURL('image/png');
 	}
 
 	/**
