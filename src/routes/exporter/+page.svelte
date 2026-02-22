@@ -75,6 +75,30 @@
 		return paths;
 	}
 
+	type ExportCaptureTimings = {
+		uniqueSorted: number[];
+		imgWithNothingShown: { [surah: number]: number };
+		blankImgs: { [surah: number]: number[] };
+		duplicableTimings: Map<number, number>;
+		captureEveryFrame?: boolean;
+	};
+
+	function hasAnimatedVideoBackgroundInRange(rangeStart: number, rangeEnd: number): boolean {
+		return (globalState.getVideoTrack?.clips || []).some((clip: any) => {
+			const startTime = Number(clip?.startTime);
+			const endTime = Number(clip?.endTime);
+			const duration = Number(clip?.duration);
+			if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) return false;
+			if (!Number.isFinite(duration) || duration <= 0) return false;
+			return endTime >= rangeStart && startTime <= rangeEnd;
+		});
+	}
+
+	function getCaptureStepMs(): number {
+		const fps = Math.max(1, Number(exportData?.fps || 30));
+		return Math.max(1, Math.round(1000 / fps));
+	}
+
 	async function exportProgress(event: any) {
 		const data = event.payload as {
 			progress?: number;
@@ -470,6 +494,7 @@
 
 		// Calculer les timings pour ce chunk spécifique
 		const chunkTimings = calculateTimingsForRange(chunkStart, chunkEnd);
+		const isContinuousCapture = chunkTimings.captureEveryFrame === true;
 
 		console.log(`Chunk ${chunkIndex}: ${chunkTimings.uniqueSorted.length} screenshots to take`);
 
@@ -478,66 +503,81 @@
 
 		for (const timing of chunkTimings.uniqueSorted) {
 			// Calculer l'index de l'image dans ce chunk (recommence à 0)
-			const imageIndex = Math.max(Math.round(timing - chunkStart + base), 0);
+			const imageIndex = isContinuousCapture
+				? Math.max(Math.round(timing - chunkStart), 0)
+				: Math.max(Math.round(timing - chunkStart + base), 0);
 
-			// Vérifie si ce timing doit être dupliqué depuis un autre
-			const sourceTimingForDuplication = Array.from(chunkTimings.duplicableTimings.entries()).find(
-				([target, source]) => target === timing // target = timing qui doit être dupliqué
-			)?.[1];
-
-			// Si c'est dupliquable
-			if (sourceTimingForDuplication !== undefined) {
-				// Ce timing peut être dupliqué depuis sourceTimingForDuplication
-				const sourceIndex = Math.max(
-					Math.round(sourceTimingForDuplication - chunkStart - fadeDuration),
-					0
-				);
-				// Prend que un seul screenshot et le duplique
-				await duplicateScreenshot(`${sourceIndex}`, imageIndex, chunkImageFolder);
-			} else if (
-				hasTiming(chunkTimings.blankImgs, timing).hasIt &&
-				hasBlankImg(
-					chunkTimings.imgWithNothingShown,
-					hasTiming(chunkTimings.blankImgs, timing).surah!
-				)
-			) {
-				// Récupérer le numéro de sourate pour ce timing
-				const surahInfo = hasTiming(chunkTimings.blankImgs, timing);
-				console.log(`Duplicating blank image for surah ${surahInfo.surah} at timing ${timing}`);
-
-				await duplicateScreenshot(`blank_${surahInfo.surah}`, imageIndex, chunkImageFolder);
-				console.log('Duplicating screenshot instead of taking new one at', timing);
-			} else {
-				// Important: le +1 sinon le svg de la sourate est le mauvais
+			if (isContinuousCapture) {
 				globalState.getTimelineState.movePreviewTo = timing;
 				globalState.getTimelineState.cursorPosition = timing;
-
-				// si la difference entre timing et celui juste avant est grand, attendre un peu plus
-				await wait(timing);
-
-				await takeScreenshot(`${imageIndex}`, chunkImageFolder);
-
-				// Vérifier si ce timing correspond à une image blank de référence pour une sourate
-				for (const [surahStr, blankTiming] of Object.entries(chunkTimings.imgWithNothingShown)) {
-					if (timing === blankTiming) {
-						// monte de 1 le timing pour avoir le svg correct
-						globalState.getTimelineState.movePreviewTo = timing - 1;
-						globalState.getTimelineState.cursorPosition = timing - 1;
-						await wait(timing - 1);
-						const surahNum = Number(surahStr);
-						console.log(`Creating blank image for surah ${surahNum} at timing ${timing}`);
-						await takeScreenshot(`blank_${surahNum}`);
-						console.log(`Blank image created for surah ${surahNum} at timing ${timing}`);
-						break; // Une seule sourate par timing
-					}
+				if (!isTauri) {
+					await waitForVideoFrameAtTiming(timing);
+				} else {
+					await new Promise((resolve) => setTimeout(resolve, 1));
 				}
+				await takeScreenshot(`${imageIndex}`, chunkImageFolder);
+			} else {
+				// Vérifie si ce timing doit être dupliqué depuis un autre
+				const sourceTimingForDuplication = Array.from(chunkTimings.duplicableTimings.entries()).find(
+					([target, source]) => target === timing // target = timing qui doit être dupliqué
+				)?.[1];
 
-				console.log(
-					`Chunk ${chunkIndex}: Screenshot taken at timing ${timing} -> image ${imageIndex}`
-				);
+				// Si c'est dupliquable
+				if (sourceTimingForDuplication !== undefined) {
+					// Ce timing peut être dupliqué depuis sourceTimingForDuplication
+					const sourceIndex = Math.max(
+						Math.round(sourceTimingForDuplication - chunkStart - fadeDuration),
+						0
+					);
+					// Prend que un seul screenshot et le duplique
+					await duplicateScreenshot(`${sourceIndex}`, imageIndex, chunkImageFolder);
+				} else if (
+					hasTiming(chunkTimings.blankImgs, timing).hasIt &&
+					hasBlankImg(
+						chunkTimings.imgWithNothingShown,
+						hasTiming(chunkTimings.blankImgs, timing).surah!
+					)
+				) {
+					// Récupérer le numéro de sourate pour ce timing
+					const surahInfo = hasTiming(chunkTimings.blankImgs, timing);
+					console.log(`Duplicating blank image for surah ${surahInfo.surah} at timing ${timing}`);
+
+					await duplicateScreenshot(`blank_${surahInfo.surah}`, imageIndex, chunkImageFolder);
+					console.log('Duplicating screenshot instead of taking new one at', timing);
+				} else {
+					// Important: le +1 sinon le svg de la sourate est le mauvais
+					globalState.getTimelineState.movePreviewTo = timing;
+					globalState.getTimelineState.cursorPosition = timing;
+
+					// si la difference entre timing et celui juste avant est grand, attendre un peu plus
+					await wait(timing);
+
+					await takeScreenshot(`${imageIndex}`, chunkImageFolder);
+
+					// Vérifier si ce timing correspond à une image blank de référence pour une sourate
+					for (const [surahStr, blankTiming] of Object.entries(chunkTimings.imgWithNothingShown)) {
+						if (timing === blankTiming) {
+							// monte de 1 le timing pour avoir le svg correct
+							globalState.getTimelineState.movePreviewTo = timing - 1;
+							globalState.getTimelineState.cursorPosition = timing - 1;
+							await wait(timing - 1);
+							const surahNum = Number(surahStr);
+							console.log(`Creating blank image for surah ${surahNum} at timing ${timing}`);
+							await takeScreenshot(`blank_${surahNum}`);
+							console.log(`Blank image created for surah ${surahNum} at timing ${timing}`);
+							break; // Une seule sourate par timing
+						}
+					}
+
+					console.log(
+						`Chunk ${chunkIndex}: Screenshot taken at timing ${timing} -> image ${imageIndex}`
+					);
+				}
 			}
 
-			base += fadeDuration;
+			if (!isContinuousCapture) {
+				base += fadeDuration;
+			}
 			i++;
 
 			// Progress pour ce chunk dans la phase spécifiée
@@ -693,69 +733,84 @@
 		// Calculer tous les timings nécessaires
 		const timings = calculateTimingsForRange(exportStart, exportEnd);
 
-		console.log('Normal export - Timings détectés:', timings.uniqueSorted);
 		console.log(
-			'Image(s) à dupliquer (blank):',
-			timings.blankImgs,
-			'Image choisie:',
-			timings.imgWithNothingShown
+			'Normal export - Timings:',
+			timings.uniqueSorted.length,
+			'screenshots',
+			`(${timings.uniqueSorted[0]} -> ${timings.uniqueSorted[timings.uniqueSorted.length - 1]})`
 		);
 
 		let i = 0;
 		let base = -fadeDuration;
+		const isContinuousCapture = timings.captureEveryFrame === true;
 
 		for (const timing of timings.uniqueSorted) {
-			const imageIndex = Math.max(Math.round(timing - exportStart + base), 0);
+			const imageIndex = isContinuousCapture
+				? Math.max(Math.round(timing - exportStart), 0)
+				: Math.max(Math.round(timing - exportStart + base), 0);
 
-			// Vérifier si ce timing peut être dupliqué depuis un autre
-			const sourceTimingForDuplication = Array.from(timings.duplicableTimings.entries()).find(
-				([target, source]) => target === timing
-			)?.[1];
-
-			if (sourceTimingForDuplication !== undefined) {
-				// Ce timing peut être dupliqué depuis sourceTimingForDuplication
-				const sourceIndex = Math.max(
-					Math.round(sourceTimingForDuplication - exportStart - fadeDuration),
-					0
-				);
-				await duplicateScreenshot(`${sourceIndex}`, imageIndex);
-				console.log(
-					`Optimisation - Duplicating screenshot from timing ${sourceTimingForDuplication} (image ${sourceIndex}) to timing ${timing} (image ${imageIndex})`
-				);
-			} else if (
-				hasTiming(timings.blankImgs, timing).hasIt &&
-				hasBlankImg(timings.imgWithNothingShown, hasTiming(timings.blankImgs, timing).surah!)
-			) {
-				// Récupérer le numéro de sourate pour ce timing
-				const surahInfo = hasTiming(timings.blankImgs, timing);
-				console.log(`Duplicating blank image for surah ${surahInfo.surah} at timing ${timing}`);
-
-				await duplicateScreenshot(`blank_${surahInfo.surah}`, imageIndex);
-				console.log('Duplicating screenshot instead of taking new one at', timing);
-			} else {
-				// Important: le +1 sinon le svg de la sourate est le mauvais
-				globalState.getTimelineState.movePreviewTo = timing + 1;
-				globalState.getTimelineState.cursorPosition = timing + 1;
-
-				await wait(timing + 1);
-
-				await takeScreenshot(`${imageIndex}`);
-
-				// Vérifier si ce timing correspond à une image blank de référence pour une sourate
-				for (const [surahStr, blankTiming] of Object.entries(timings.imgWithNothingShown)) {
-					if (timing === blankTiming) {
-						const surahNum = Number(surahStr);
-						console.log(`Creating blank image for surah ${surahNum} at timing ${timing}`);
-						await takeScreenshot(`blank_${surahNum}`);
-						console.log(`Blank image created for surah ${surahNum} at timing ${timing}`);
-						break; // Une seule sourate par timing
-					}
+			if (isContinuousCapture) {
+				globalState.getTimelineState.movePreviewTo = timing;
+				globalState.getTimelineState.cursorPosition = timing;
+				if (!isTauri) {
+					await waitForVideoFrameAtTiming(timing);
+				} else {
+					await new Promise((resolve) => setTimeout(resolve, 1));
 				}
+				await takeScreenshot(`${imageIndex}`);
+			} else {
+				// Vérifier si ce timing peut être dupliqué depuis un autre
+				const sourceTimingForDuplication = Array.from(timings.duplicableTimings.entries()).find(
+					([target, source]) => target === timing
+				)?.[1];
 
-				console.log(`Normal export: Screenshot taken at timing ${timing} -> image ${imageIndex}`);
+				if (sourceTimingForDuplication !== undefined) {
+					// Ce timing peut être dupliqué depuis sourceTimingForDuplication
+					const sourceIndex = Math.max(
+						Math.round(sourceTimingForDuplication - exportStart - fadeDuration),
+						0
+					);
+					await duplicateScreenshot(`${sourceIndex}`, imageIndex);
+					console.log(
+						`Optimisation - Duplicating screenshot from timing ${sourceTimingForDuplication} (image ${sourceIndex}) to timing ${timing} (image ${imageIndex})`
+					);
+				} else if (
+					hasTiming(timings.blankImgs, timing).hasIt &&
+					hasBlankImg(timings.imgWithNothingShown, hasTiming(timings.blankImgs, timing).surah!)
+				) {
+					// Récupérer le numéro de sourate pour ce timing
+					const surahInfo = hasTiming(timings.blankImgs, timing);
+					console.log(`Duplicating blank image for surah ${surahInfo.surah} at timing ${timing}`);
+
+					await duplicateScreenshot(`blank_${surahInfo.surah}`, imageIndex);
+					console.log('Duplicating screenshot instead of taking new one at', timing);
+				} else {
+					// Important: le +1 sinon le svg de la sourate est le mauvais
+					globalState.getTimelineState.movePreviewTo = timing + 1;
+					globalState.getTimelineState.cursorPosition = timing + 1;
+
+					await wait(timing + 1);
+
+					await takeScreenshot(`${imageIndex}`);
+
+					// Vérifier si ce timing correspond à une image blank de référence pour une sourate
+					for (const [surahStr, blankTiming] of Object.entries(timings.imgWithNothingShown)) {
+						if (timing === blankTiming) {
+							const surahNum = Number(surahStr);
+							console.log(`Creating blank image for surah ${surahNum} at timing ${timing}`);
+							await takeScreenshot(`blank_${surahNum}`);
+							console.log(`Blank image created for surah ${surahNum} at timing ${timing}`);
+							break; // Une seule sourate par timing
+						}
+					}
+
+					console.log(`Normal export: Screenshot taken at timing ${timing} -> image ${imageIndex}`);
+				}
 			}
 
-			base += fadeDuration;
+			if (!isContinuousCapture) {
+				base += fadeDuration;
+			}
 			i++;
 
 			emitProgress({
@@ -809,7 +864,7 @@
 		return stateSignature;
 	}
 
-	function calculateTimingsForRange(rangeStart: number, rangeEnd: number) {
+	function calculateTimingsForRange(rangeStart: number, rangeEnd: number): ExportCaptureTimings {
 		const fadeDuration = Math.round(
 			globalState.getStyle('global', 'fade-duration')!.value as number
 		);
@@ -821,6 +876,26 @@
 		} = {};
 		// Map pour stocker les timings qui peuvent être dupliqués
 		let duplicableTimings: Map<number, number> = new Map(); // source -> target
+
+		// If a moving video background is present, capture at regular frame intervals to keep motion smooth.
+		if (!isTauri && hasAnimatedVideoBackgroundInRange(rangeStart, rangeEnd)) {
+			const stepMs = getCaptureStepMs();
+			const denseTimings: number[] = [];
+			for (let t = rangeStart; t <= rangeEnd; t += stepMs) {
+				denseTimings.push(Math.round(t));
+			}
+			if (denseTimings[denseTimings.length - 1] !== Math.round(rangeEnd)) {
+				denseTimings.push(Math.round(rangeEnd));
+			}
+
+			return {
+				uniqueSorted: Array.from(new Set(denseTimings)).sort((a, b) => a - b),
+				imgWithNothingShown,
+				blankImgs,
+				duplicableTimings,
+				captureEveryFrame: true
+			};
+		}
 
 		function add(t: number | undefined) {
 			if (t === undefined) return;
